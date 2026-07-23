@@ -2,24 +2,51 @@ import React, { useState, useEffect, useRef } from "react";
 import JsBarcode from "jsbarcode";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import { BarcodeFormat, DecodeHintType } from "@zxing/library";
+import DestinationsPage from "./features/destinations/DestinationsPage";
+import { DESTINATION_CATEGORIES } from "./features/destinations/destinationConstants";
+import { validateDestination, validateLocation } from "./features/destinations/destinationValidation";
+import {
+  destinationReferences, enforceDefaultLocation, locationReferences, makeDispatchSnapshot,
+  normalizeDestination, normalizeDestinations, normalizeLocation,
+} from "./features/destinations/destinationUtils";
+import CartonPackingPanel from "./features/orders/CartonPackingPanel";
+import nutrithyHorizontalLogo from "./assets/branding/nutrithy-horizontal.svg";
+import { cartonCode, normalizeCarton } from "./features/orders/cartonUtils";
+import { applyOfficialVariantFields, isValidRetailEan13 } from "./features/inventory/officialRetailBarcodes";
+import CartonDetails from "./features/orders/CartonDetails";
+import { appendCartonActivity, canTransitionCarton, cartonActivity } from "./features/orders/cartonTraceability";
+import { normalizeInventoryState } from "./features/inventory/inventoryUtils";
+import { adjustStock, applyInventoryMutation, applyStockReceipt, consumeStock, createStockMovement } from "./features/inventory/inventoryMovements";
+import StockMovementHistory from "./features/inventory/StockMovementHistory";
+import MaterialForm from "./features/inventory/MaterialForm";
+import { normalizeMaterial } from "./features/inventory/inventoryUtils";
+import { createReceipt, inspectReceipt, resolveQuarantine, disposeRejected } from "./features/inventory/inventoryReceipts";
+import ReceiveStockForm from "./features/inventory/ReceiveStockForm";
+import IncomingStockPanel from "./features/inventory/IncomingStockPanel";
+import QualityInspectionForm from "./features/inventory/QualityInspectionForm";
+import ReceiptDetails from "./features/inventory/ReceiptDetails";
+import ProductMasterPanel from "./features/inventory/ProductMasterPanel";
+import { auditMaster, displayPackSize } from "./features/inventory/productMasterUtils";
+import FinishedGoodsPanel from "./features/inventory/FinishedGoodsPanel";
+import { addFinishedGoods, normalizeFinishedGoods, transitionFinishedGoods } from "./features/inventory/finishedGoodsLedger";
 
 /* ============================================================
    DESIGN TOKENS — navy/blue, matched to Katana's visual system:
    dark navy chrome, bright blue for primary actions, cool grays
    for surfaces, plain grotesk sans throughout (no serif accent).
    ============================================================ */
-const NAVY = "#0E1B2E";
-const NAVY_LIGHT = "#1B2A44";
-const NAVY_LINE = "#28374F";
-const BLUE = "#2F5FE8";
-const BLUE_DARK = "#264ec2";
-const PAPER = "#F5F6F8";
-const INK = "#101828";
-const SLATE = "#64748B";
-const LINE = "#E2E6ED";
-const GREEN = "#1F7A4D";
-const AMBER = "#B45309";
-const RED = "#C0392B";
+const NAVY = "#17131A";
+const NAVY_LIGHT = "#29222B";
+const NAVY_LINE = "#403442";
+const BLUE = "#DA548F";
+const BLUE_DARK = "#BD3B73";
+const PAPER = "#F8F5F6";
+const INK = "#241E23";
+const SLATE = "#746A72";
+const LINE = "#E9E1E5";
+const GREEN = "#33795A";
+const AMBER = "#A96B25";
+const RED = "#BA3E52";
 
 const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');`;
 const SANS = "'Inter', system-ui, sans-serif";
@@ -94,7 +121,7 @@ function isValidEan13(code) {
 
 /* Shared responsive breakpoint — every screen and the nav read from this
    single hook so "mobile" means the same thing everywhere in the app. */
-const MOBILE_BREAKPOINT = 768;
+const MOBILE_BREAKPOINT = 900;
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(
     typeof window !== "undefined" ? window.innerWidth <= MOBILE_BREAKPOINT : false
@@ -178,7 +205,7 @@ function seed() {
   const products = [];
   FLAVOURS.forEach((f) => SIZES.forEach((s) => {
     const code = CODES_BY_FLAVOUR_SIZE[f]?.[s] || "000";
-    products.push({ id: uid("PRD"), line_id: makhanaLine.id, flavour: f, size: s, code });
+    products.push(applyOfficialVariantFields({ id: uid("PRD"), line_id: makhanaLine.id, flavour: f, size: s, code, lotCodePrefix: code, retailBarcode: "" }));
   }));
 
     /* flavours: null = used in all flavours of this line
@@ -307,14 +334,6 @@ function seed() {
 /* Fixed destination categories — every destination belongs to exactly
    one of these. Kept as a constant (not user-editable) so dispatch
    reporting stays clean and comparable across the whole ledger. */
-const DESTINATION_CATEGORIES = [
-  { key: "Corporate Office", hint: "Company offices receiving samples or bulk supply" },
-  { key: "Exhibition", hint: "Expos, trade shows, pop-up stalls" },
-  { key: "Sample", hint: "Sample requests — press, influencers, prospective buyers" },
-  { key: "Local Store", hint: "Retail shops, supermarkets, local stockists" },
-  { key: "E-commerce", hint: "Amazon, Flipkart, own website, etc." },
-];
-
 /* ============================================================
    ICONS — simple generic outline glyphs, drawn from scratch
    (not lifted from any product's icon set).
@@ -350,10 +369,10 @@ function Icon({ name, size = 18, color = "currentColor" }) {
 /* ============================================================
    ATOMS
    ============================================================ */
-function Card({ children, style }) {
-  return <div style={{ background: "#fff", border: `1px solid ${LINE}`, borderRadius: 8, padding: 22, ...style }}>{children}</div>;
+function Card({ children, style, className = "" }) {
+  return <div className={`premium-card ${className}`.trim()} style={{ minWidth: 0, maxWidth: "100%", boxSizing: "border-box", background: "#fff", border: `1px solid ${LINE}`, borderRadius: 16, padding: 22, ...style }}>{children}</div>;
 }
-function Button({ children, kind = "ghost", onClick, disabled, style }) {
+function Button({ children, kind = "ghost", onClick, disabled, style, className = "" }) {
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const kinds = {
@@ -363,6 +382,7 @@ function Button({ children, kind = "ghost", onClick, disabled, style }) {
   };
   return (
     <button
+      className={`premium-button premium-button--${kind} ${className}`.trim()}
       onClick={onClick}
       disabled={disabled}
       onMouseEnter={() => setHover(true)}
@@ -371,7 +391,7 @@ function Button({ children, kind = "ghost", onClick, disabled, style }) {
       onBlur={() => setFocused(false)}
       style={{
         padding: "9px 16px",
-        borderRadius: 6,
+        borderRadius: 10,
         fontSize: 13,
         fontWeight: 600,
         fontFamily: SANS,
@@ -402,7 +422,7 @@ function Pill({ text, tone = "default" }) {
   };
   const t = tones[tone];
   return (
-    <span style={{ background: t.bg, color: t.fg, fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 4, whiteSpace: "nowrap", fontFamily: SANS }}>
+    <span className="premium-pill" style={{ background: t.bg, color: t.fg, fontSize: 11, fontWeight: 700, padding: "4px 10px", borderRadius: 999, whiteSpace: "nowrap", fontFamily: SANS }}>
       {text}
     </span>
   );
@@ -463,8 +483,9 @@ function Modal({ title, onClose, children, width = 560 }) {
   }, []);
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(14,27,46,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={onClose}>
+    <div className="premium-modal-backdrop" style={{ position: "fixed", inset: 0, background: "rgba(23,19,26,0.52)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }} onClick={onClose}>
       <div
+        className="premium-modal"
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
@@ -519,7 +540,7 @@ function BarcodeScannerModal({ title, hint, onDetected, onClose }) {
         // printed on the boxes, and narrowing the format list makes the
         // decoder both faster and less likely to misread noise as a code.
         const hints = new Map();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13]);
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13, BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128]);
         const reader = new BrowserMultiFormatReader(hints);
         readerRef.current = reader;
 
@@ -663,7 +684,7 @@ function BarcodeLabel({ value, height = 60 }) {
     if (!svgRef.current || !value) return;
     try {
       JsBarcode(svgRef.current, value, {
-        format: "EAN13",
+        format: /^\d{13}$/.test(value) ? "EAN13" : "CODE128",
         height,
         width: 1.6,
         fontSize: 13,
@@ -770,110 +791,15 @@ function AddProductModal({ productLines, products, onClose, onAdd }) {
   );
 }
 
-/* Add Material modal — now with a flavour scope selector so every new
-   material is explicitly tied to "all flavours" (shared) or one named
-   flavour (tracked separately). This scope choice is written straight
-   into the accountability log, so raw-material additions carry the
-   same audit trail as batches/dispatches do. */
-function AddMaterialModal({ productLines, products, onClose, onAdd }) {
-  const [lineId, setLineId] = useState(productLines[0]?.id || "");
-  const [scope, setScope] = useState("shared"); // "shared" | "specific"
-  const [flavour, setFlavour] = useState("");
-  const [name, setName] = useState("");
-  const [unit, setUnit] = useState("pcs");
-  const [reorder, setReorder] = useState(0);
-  const [tracked, setTracked] = useState(false);
-
-  const lineName = productLines.find((l) => l.id === lineId)?.name;
-  const flavoursForLine = [...new Set(products.filter((p) => p.line_id === lineId).map((p) => p.flavour))].sort();
-
-  return (
-    <Modal title="New material" onClose={onClose}>
-      <Field label="Which product line is this material for?">
-        <select value={lineId} onChange={(e) => { setLineId(e.target.value); setFlavour(""); }} style={inputStyle}>
-          {productLines.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-        </select>
-      </Field>
-      <div style={{ fontSize: 11, color: SLATE, marginBottom: 13, marginTop: -6 }}>
-        This material will only appear in {lineName || "its line"}'s inventory and recipes — each product line's materials are kept fully separate. (To add a material for a brand-new line, create the line first via "+ Create → Product".)
-      </div>
-
-      <Field label="Material name">
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Raw Peanuts" style={inputStyle} />
-      </Field>
-
-      <div style={{ marginBottom: 16 }}>
-        <div style={{ fontSize: 11.5, color: SLATE, marginBottom: 8, fontWeight: 500 }}>Flavour scope</div>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", marginBottom: 8 }}>
-          <input type="radio" checked={scope === "shared"} onChange={() => { setScope("shared"); setFlavour(""); }} />
-          Used in all flavours of this line (shared stock — e.g. foil, tape)
-        </label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
-          <input type="radio" checked={scope === "specific"} onChange={() => setScope("specific")} />
-          Specific to one flavour only (tracked separately per flavour)
-        </label>
-        {scope === "specific" && (
-          <div style={{ marginTop: 10 }}>
-            <input
-              value={flavour}
-              onChange={(e) => setFlavour(e.target.value)}
-              placeholder="e.g. Korean BBQ — new or existing flavour name"
-              list="tracenut-material-flavours"
-              style={inputStyle}
-            />
-            <datalist id="tracenut-material-flavours">
-              {flavoursForLine.map((f) => <option key={f} value={f} />)}
-            </datalist>
-            <div style={{ fontSize: 10.5, color: SLATE, marginTop: 4 }}>
-              Type an existing flavour to add another material for it, or a new name to start tracking a flavour not yet in Products.
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-        <Field label="Unit of measure">
-          <select value={unit} onChange={(e) => setUnit(e.target.value)} style={inputStyle}>
-            <option value="pcs">pcs</option>
-            <option value="kg">kg</option>
-            <option value="L">L</option>
-          </select>
-        </Field>
-        <Field label="Reorder point">
-          <input type="number" value={reorder} onChange={(e) => setReorder(e.target.value)} style={inputStyle} />
-        </Field>
-      </div>
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ fontSize: 11.5, color: SLATE, marginBottom: 8, fontWeight: 500 }}>Material tracking</div>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", marginBottom: 8 }}>
-          <input type="radio" checked={!tracked} onChange={() => setTracked(false)} /> No tracking — just a running total
-        </label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
-          <input type="radio" checked={tracked} onChange={() => setTracked(true)} /> Track by lot — know exactly which delivery every batch used
-        </label>
-      </div>
-      <div style={{ display: "flex", gap: 10 }}>
-        <Button
-          kind="primary"
-          disabled={!name.trim() || !lineId || (scope === "specific" && !flavour.trim())}
-          onClick={() => onAdd(lineId, name.trim(), unit, Number(reorder) || 0, tracked, scope === "specific" ? [flavour.trim()] : null)}
-        >
-          Add material
-        </Button>
-        <Button kind="ghost" onClick={onClose}>Cancel</Button>
-      </div>
-    </Modal>
-  );
-}
-
 /* ============================================================
    SESSION PICKER
    ============================================================ */
 function SessionPicker({ staff, onSelect }) {
   return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: NAVY, fontFamily: SANS, padding: "24px 20px", boxSizing: "border-box" }}>
+    <div className="premium-login" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: NAVY, fontFamily: SANS, padding: "24px 20px", boxSizing: "border-box" }}>
       <style>{FONT_IMPORT}</style>
-      <div style={{ width: 380, maxWidth: "100%" }}>
+      <div className="premium-login-card" style={{ width: 400, maxWidth: "100%" }}>
+        <div className="premium-brand-kicker">Nutrithy Wellness</div>
         <div style={{ fontSize: 26, fontWeight: 800, color: "#fff", marginBottom: 6, textAlign: "center" }}>
           Trace<span style={{ color: BLUE }}>Nut</span>
         </div>
@@ -907,7 +833,7 @@ function FlowLedger({ store, setTab }) {
   const totalMaterials = store.rawMaterials.length;
   const anyLow = lowCount > 0;
   const inProduction = store.batches.filter((b) => b.stage !== "Sealed").reduce((a, b) => a + b.remaining, 0);
-  const packed = store.cartons.filter((c) => c.status === "Sealed" || c.status === "Reserved").length;
+  const packed = store.cartons.filter((c) => c.status === "Sealed" || c.status === "Packed" || c.status === "Reserved").length;
   const dispatched = store.cartons.filter((c) => c.status === "Dispatched").length;
 
   const stages = [
@@ -918,13 +844,13 @@ function FlowLedger({ store, setTab }) {
   ];
 
   return (
-    <div style={{ background: NAVY, borderRadius: 10, padding: isMobile ? "18px 16px" : "26px 26px", marginBottom: 22 }}>
+    <div className="flow-ledger" style={{ padding: isMobile ? "18px 16px" : "24px 26px", marginBottom: 22 }}>
       <div style={{ fontSize: 12.5, color: BLUE, letterSpacing: 1.2, textTransform: "uppercase", marginBottom: 4, fontWeight: 700 }}>The Flow Ledger</div>
       <div style={{ fontSize: 12, color: "#8b98ae", marginBottom: isMobile ? 16 : 22 }}>Every packet's journey, in one line — from raw material to the door it left through.</div>
       {isMobile ? (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           {stages.map((s) => (
-            <div key={s.label + s.value} onClick={() => setTab(s.key)} style={{ cursor: "pointer" }}>
+            <div className="flow-step" key={s.label + s.value} onClick={() => setTab(s.key)} style={{ cursor: "pointer" }}>
               <div style={{ fontSize: 26, fontWeight: 800, color: "#fff", lineHeight: 1 }}>{s.value}</div>
               <div style={{ fontSize: 11.5, color: "#d8dfec", fontWeight: 600, marginTop: 5 }}>{s.label}</div>
               <div style={{ fontSize: 10, color: s.tone, marginTop: 2 }}>{s.sub}</div>
@@ -935,7 +861,7 @@ function FlowLedger({ store, setTab }) {
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0 }}>
           {stages.map((s, i) => (
             <React.Fragment key={s.label}>
-              <div onClick={() => setTab(s.key)} style={{ cursor: "pointer", minWidth: 150, padding: "4px 18px 4px 0" }}>
+              <div className="flow-step" onClick={() => setTab(s.key)} style={{ cursor: "pointer", minWidth: 150, padding: "10px 18px" }}>
                 <div style={{ fontSize: 32, fontWeight: 800, color: "#fff", lineHeight: 1 }}>{s.value}</div>
                 <div style={{ fontSize: 12.5, color: "#d8dfec", fontWeight: 600, marginTop: 6 }}>{s.label}</div>
                 <div style={{ fontSize: 11, color: s.tone, marginTop: 2 }}>{s.sub}</div>
@@ -992,13 +918,23 @@ class ErrorBoundary extends React.Component {
    MAIN APP
    ============================================================ */
 function TraceNutApp() {
-  const [store, setStore] = useState(seed);
+  const [store, setStore] = useState(() => {
+    const initial = seed();
+    const normalized=normalizeInventoryState({ ...initial, destinations: normalizeDestinations(initial.destinations) });
+    return {...normalized,finishedGoodsRecords:normalizeFinishedGoods(normalized)};
+  });
   const [tab, setTab] = useState("dashboard");
   const [session, setSession] = useState(null);
   const [showCreateMenu, setShowCreateMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showAddMaterial, setShowAddMaterial] = useState(false);
+  const [editingMaterial, setEditingMaterial] = useState(null);
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const storeRef = useRef(store);
+  const batchCreationLockRef = useRef(false);
+  const stageActionLocksRef = useRef(new Set());
+  const inspectionLocksRef = useRef(new Set());
+  storeRef.current = store;
   // Called unconditionally, before the early return below — hooks must run
   // in the same order on every render regardless of session state.
   const isMobile = useIsMobile();
@@ -1043,8 +979,8 @@ function TraceNutApp() {
         let remainingNeed = needed;
         const usedFrom = [];
         const lots = s.materialLots
-          .filter((l) => l.material_id === material.id && l.remaining > 0)
-          .sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : 1)); // FIFO
+          .filter((l) => l.material_id === material.id && l.remaining > 0 && (!l.expiryDate || l.expiryDate >= new Date().toISOString().slice(0, 10)))
+          .sort((a, b) => a.expiryDate && b.expiryDate ? a.expiryDate.localeCompare(b.expiryDate) : (a.receivedAt < b.receivedAt ? -1 : 1)); // FEFO when expiry exists, otherwise FIFO
         for (const lot of lots) {
           if (remainingNeed <= 0) break;
           const take = Math.min(lot.remaining, remainingNeed);
@@ -1052,11 +988,10 @@ function TraceNutApp() {
           remainingNeed = Math.round((remainingNeed - take) * 1000) / 1000;
           usedFrom.push(`${fmtQty(material.unit, take)} ${material.unit} from lot ${lot.code}`);
         }
-        material.stock = Math.max(0, Math.round((material.stock - needed) * 100) / 100);
+        consumeStock(s, { itemId: material.id, quantity: needed, unitOfMeasure: material.unit, relatedProductionBatchId: batchCode, reason: `Consumed at ${stage} stage` }, session);
         usageLines.push(`${material.name}: ${usedFrom.join(" + ") || "insufficient tracked stock"}`);
       } else {
-        const deducted = Math.max(0, material.stock - needed);
-        material.stock = material.unit === "kg" ? Math.round(deducted * 100) / 100 : Math.round(deducted);
+        consumeStock(s, { itemId: material.id, quantity: needed, unitOfMeasure: material.unit, relatedProductionBatchId: batchCode, reason: `Consumed at ${stage} stage` }, session);
         usageLines.push(`${fmtQty(material.unit, needed)} ${material.unit} ${material.name}`);
       }
     });
@@ -1064,8 +999,15 @@ function TraceNutApp() {
   }
 
   function createBatch(productId, qty, deadline) {
-    const product = store.products.find((p) => p.id === productId);
-    const recipe = recipeFor(store.recipes, product);
+    if (batchCreationLockRef.current) return { error: "This batch submission is already being processed." };
+    batchCreationLockRef.current = true;
+    const currentStore = storeRef.current;
+    const product = currentStore.products.find((p) => p.id === productId);
+    const recipe = recipeFor(currentStore.recipes, product);
+    if (!product || !recipe || !(Number(qty) > 0)) {
+      batchCreationLockRef.current = false;
+      return { error: "Unable to create this batch. Check the product, recipe, and quantity." };
+    }
     patch((s) => {
       const seqNum = s.batches.filter((b) => b.product_id === productId).length + 1;
       const batch = {
@@ -1101,6 +1043,8 @@ function TraceNutApp() {
         ));
       }
     });
+    window.setTimeout(() => { batchCreationLockRef.current = false; }, 300);
+    return { success: true };
   }
 
   /* Registers stock that already physically exists — made before TraceNut
@@ -1118,8 +1062,9 @@ function TraceNutApp() {
      (not replacing it) so old, unrelabeled boxes stay scannable under
      their existing barcode instead of requiring every one to be
      physically re-labeled before it works with this system. */
-  function registerExistingStock(productId, qty, note, originalEan13) {
+  function registerExistingStock(productId, qty, note, originalEan13, warehouseId) {
     const product = store.products.find((p) => p.id === productId);
+    if(!store.warehouses.some(w=>w.id===warehouseId&&w.status==="ACTIVE"))return {error:"Select an active finished-goods warehouse."};
     patch((s) => {
       const seqNum = s.batches.filter((b) => b.product_id === productId).length + 1;
       const batch = {
@@ -1137,8 +1082,10 @@ function TraceNutApp() {
         inspected: true,
         reworkQty: 0,
         backfilled: true,
+        warehouse_id: warehouseId,
       };
       s.batches.unshift(batch);
+      addFinishedGoods(s,{productLineId:product.productLineId,productId:product.productId,skuId:productId,productionBatchId:batch.id,warehouseId,sourceType:"Existing Stock",sourceReferenceId:batch.id,manufacturedAt:batch.createdAt,qualityApprovedAt:batch.createdAt},"Available for Packing",qty,"FINISHED_GOODS_AVAILABLE",session);
       s.activity.unshift(logEntry(
         "Existing stock registered",
         `${qty} × ${product.flavour} · ${product.size} — lot ${batch.code}, entered as pre-existing stock (no raw materials deducted)${originalEan13 ? `, original barcode ${originalEan13} still recognized` : ""}${note ? ` — ${note}` : ""}`,
@@ -1147,17 +1094,23 @@ function TraceNutApp() {
     });
   }
 
-  function advanceBatch(batchId) {
+  function advanceBatch(batchId, expectedStage) {
     const stageOrder = ["Filled", "Packed", "Sealed"];
-    const batch = store.batches.find((b) => b.id === batchId);
-    const product = store.products.find((p) => p.id === batch.product_id);
-    const recipe = recipeFor(store.recipes, product);
+    if (stageActionLocksRef.current.has(batchId)) return { error: "This stage action is already being processed." };
+    const currentStore = storeRef.current;
+    const batch = currentStore.batches.find((b) => b.id === batchId);
+    if (!batch) return { error: "Batch was not found." };
+    if (expectedStage && batch.stage !== expectedStage) return { error: `This action was already completed. Batch is currently ${batch.stage}.` };
+    const product = currentStore.products.find((p) => p.id === batch.product_id);
+    const recipe = recipeFor(currentStore.recipes, product);
     const currentIdx = stageOrder.indexOf(batch.stage);
     const nextStage = stageOrder[Math.min(currentIdx + 1, stageOrder.length - 1)];
-    if (nextStage === batch.stage) return;
+    if (nextStage === batch.stage) return { error: "This stage action was already completed." };
+    stageActionLocksRef.current.add(batchId);
 
     patch((s) => {
       const b = s.batches.find((x) => x.id === batchId);
+      if (!b || b.stage !== batch.stage) return;
       b.stage = nextStage;
 
       // Deduct materials that belong to the stage we just entered.
@@ -1178,6 +1131,8 @@ function TraceNutApp() {
         ));
       }
     });
+    window.setTimeout(() => { stageActionLocksRef.current.delete(batchId); }, 300);
+    return { success: true };
   }
 
   function confirmActualQty(batchId, actualQty) {
@@ -1196,16 +1151,27 @@ function TraceNutApp() {
      loss with reasons; rework units go into a rework bucket and come back
      through re-inspection before they can be packed.
      lossItems = [{ qty, reason }], reworkItems = [{ qty, reason }] */
-  function completeInspection(batchId, lossItems, reworkItems) {
-    const batch = store.batches.find((b) => b.id === batchId);
-    const product = store.products.find((p) => p.id === batch.product_id);
+  function completeInspection(batchId, lossItems, reworkItems, warehouseId) {
+    if (inspectionLocksRef.current.has(batchId)) return { error: "This inspection is already being processed." };
+    const currentStore = storeRef.current;
+    const batch = currentStore.batches.find((b) => b.id === batchId);
+    if (!batch) return { error: "Batch was not found." };
+    if (batch.stage !== "Sealed") return { error: "Inspection is available only after the batch is Sealed." };
+    if (batch.inspected) return { error: "Inspection was already completed for this batch." };
+    const product = currentStore.products.find((p) => p.id === batch.product_id);
     const loss = lossItems.reduce((a, it) => a + (Number(it.qty) || 0), 0);
     const rework = reworkItems.reduce((a, it) => a + (Number(it.qty) || 0), 0);
     const good = batch.remaining - Math.min(loss + rework, batch.remaining);
+    if(!currentStore.warehouses.some(w=>w.id===warehouseId&&w.status==="ACTIVE"))return {error:"Select an active finished-goods warehouse."};
+    inspectionLocksRef.current.add(batchId);
     patch((s) => {
+      const currentBatch = s.batches.find((b) => b.id === batchId);
+      if (!currentBatch || currentBatch.stage !== "Sealed" || currentBatch.inspected) return;
       s.batches = s.batches.map((b) =>
-        b.id === batchId ? { ...b, inspected: true, remaining: good, reworkQty: (b.reworkQty || 0) + Math.min(rework, batch.remaining - loss) } : b
+        b.id === batchId ? { ...b, inspected: true, inspectedAt:now(), warehouse_id:warehouseId, remaining: good, lossQty:loss, reworkQty: (b.reworkQty || 0) + Math.min(rework, batch.remaining - loss) } : b
       );
+      if(good>0)addFinishedGoods(s,{productLineId:product.productLineId,productId:product.productId,skuId:product.id,productionBatchId:batchId,warehouseId,sourceType:"Production Batch",sourceReferenceId:batchId,manufacturedAt:batch.createdAt,qualityApprovedAt:now()},"Available for Packing",good,"FINISHED_GOODS_QUALITY_APPROVED",session);
+      if(loss>0)addFinishedGoods(s,{productLineId:product.productLineId,productId:product.productId,skuId:product.id,productionBatchId:batchId,warehouseId,sourceType:"Production Batch",sourceReferenceId:`${batchId}-rejected`},"Rejected",loss,"FINISHED_GOODS_REJECTED",session);
       if (loss > 0) {
         const lossDetail = lossItems.filter((it) => it.qty > 0).map((it) => `${it.qty} — ${it.reason || "no reason"}`).join("; ");
         s.activity.unshift(logEntry("Loss recorded", `${loss} × ${product.flavour} · ${product.size} from lot ${batch.code} rejected at inspection: ${lossDetail}`, "production"));
@@ -1216,6 +1182,8 @@ function TraceNutApp() {
       }
       s.activity.unshift(logEntry("Inspection completed", `Lot ${batch.code} (${product.flavour} · ${product.size}) — ${good} good cleared for packing${rework > 0 ? `, ${rework} to rework` : ""}${loss > 0 ? `, ${loss} scrapped` : ""}`, "production"));
     });
+    window.setTimeout(() => { inspectionLocksRef.current.delete(batchId); }, 300);
+    return { success: true };
   }
 
   /* Rework loop: reworked units come back through re-inspection — good
@@ -1268,16 +1236,54 @@ function TraceNutApp() {
     });
   }
 
+  function sealMixedCarton(warehouseId, lines, packingNotes = "") {
+    const warehouse = store.warehouses.find((w) => w.id === warehouseId && w.status === "ACTIVE");
+    if (!warehouse) return { error: "Select a warehouse before packing." };
+    if (!lines.length) return { error: "Carton has no products." };
+    for (const line of lines) {
+      const batch = store.batches.find((b) => b.id === line.productionBatchId);
+      const available=store.finishedGoodsRecords.find(r=>r.productionBatchId===line.productionBatchId&&r.warehouseId===warehouseId&&r.status==="Available for Packing")?.quantity||0;
+      if (!batch || batch.stage !== "Sealed" || !batch.inspected || available < line.quantity) return { error: "Insufficient finished-goods quantity in the selected warehouse." };
+    }
+    const code = cartonCode(store.cartons);
+    if (store.cartons.some((c) => c.code === code)) return { error: "Carton code already exists." };
+    const ts = now();
+    patch((s) => {
+      const carton = {
+        id: uid("CAR"), code, status: "Packed", warehouse_id: warehouseId, warehouseNameSnapshot: warehouse.name,
+        lines: lines.map((l) => ({ ...l })), totalUnits: lines.reduce((n, l) => n + l.quantity, 0),
+        totalSkuCount: new Set(lines.map((l) => l.productId)).size, createdAt: ts, packedAt: ts,
+        createdBy: session?.name || "Unknown", packedBy: session?.name || "Unknown",
+        reserved_destination_id: null, reserved_location_id: null, packingNotes,
+      };
+      carton.activityHistory = [
+        cartonActivity(carton.id, "CARTON_SEALED", `Carton ${code} sealed by ${session?.name || "Unknown"}`, session, { totalUnits: carton.totalUnits }),
+        ...lines.map((l) => cartonActivity(carton.id, "PRODUCT_ADDED", `${l.quantity} units of ${l.flavourSnapshot} ${l.sizeSnapshot} added`, session, { productId: l.productId, batchId: l.productionBatchId, quantity: l.quantity })),
+        cartonActivity(carton.id, "WAREHOUSE_ASSIGNED", `Warehouse assigned: ${warehouse.name}`, session, { warehouseId }),
+        cartonActivity(carton.id, "CARTON_CREATED", `Carton ${code} created by ${session?.name || "Unknown"}`, session),
+      ];
+      s.cartons.unshift(carton);
+      transitionFinishedGoods(s,lines.map(l=>({skuId:l.skuId||l.productId,productionBatchId:l.productionBatchId,warehouseId,quantity:l.quantity,itemNameSnapshot:`${l.flavourSnapshot} ${l.sizeSnapshot}`})),"Available for Packing","Packed","FINISHED_GOODS_PACKED",session,{cartonId:carton.id,reason:`Packed into ${code}`});
+      const deduction = new Map(lines.map((l) => [l.productionBatchId, l.quantity]));
+      s.batches = s.batches.map((b) => deduction.has(b.id) ? { ...b, remaining: b.remaining - deduction.get(b.id) } : b);
+      s.activity.unshift(logEntry("Carton sealed", `${code} — ${carton.totalUnits} units across ${carton.totalSkuCount} SKU(s), stored at ${warehouse.name}`, "packing"));
+    });
+    return { code };
+  }
+
   /* Stage 4 of the warehouse flow: dispatch is two steps — reserve the
      carton for a destination + specific location (picking), then verify
      & dispatch. Reservation now records both the destination and which
      of its locations, so the log always names an exact address. */
   function reserveCarton(cartonId, destinationId, locationId) {
     const carton = store.cartons.find((c) => c.id === cartonId);
-    const dest = store.destinations.find((d) => d.id === destinationId);
+    const dest = store.destinations.map(normalizeDestination).find((d) => d.id === destinationId);
     const loc = dest?.locations.find((l) => l.id === locationId);
+    if (!carton || !["Sealed", "Packed"].includes(carton.status) || dest?.status !== "Active" || loc?.status !== "Active") return;
     patch((s) => {
-      s.cartons = s.cartons.map((c) => (c.id === cartonId ? { ...c, status: "Reserved", reserved_destination_id: destinationId, reserved_location_id: locationId } : c));
+      const ts = now();
+      transitionFinishedGoods(s,normalizeCarton(carton,store).lines.map(l=>({skuId:l.skuId||l.productId,productionBatchId:l.productionBatchId,warehouseId:carton.warehouse_id,quantity:l.quantity,itemNameSnapshot:`${l.flavourSnapshot} ${l.sizeSnapshot}`})),"Packed","Reserved","CARTON_RESERVED",session,{cartonId,destinationId,locationId,reason:`Reserved for ${dest.name}`});
+      s.cartons = s.cartons.map((c) => c.id === cartonId ? appendCartonActivity({ ...c, status: "Reserved", reserved_destination_id: destinationId, reserved_location_id: locationId, reservedBy: session?.name || "Unknown", reservedById: session?.id || null, reservedAt: ts }, cartonActivity(c.id, "RESERVATION_CREATED", `Reserved for ${dest.name}${loc ? ` — ${loc.label}` : ""}`, session, { destinationId, locationId }, ts)) : c);
       s.activity.unshift(logEntry("Carton reserved", `Box ${carton.code} picked and reserved for ${dest.name}${loc ? ` — ${loc.label}` : ""} — awaiting verification`, "dispatch"));
     });
   }
@@ -1285,32 +1291,55 @@ function TraceNutApp() {
   function cancelReservation(cartonId) {
     const carton = store.cartons.find((c) => c.id === cartonId);
     patch((s) => {
-      s.cartons = s.cartons.map((c) => (c.id === cartonId ? { ...c, status: "Sealed", reserved_destination_id: null, reserved_location_id: null } : c));
+      const ts = now();
+      transitionFinishedGoods(s,normalizeCarton(carton,store).lines.map(l=>({skuId:l.skuId||l.productId,productionBatchId:l.productionBatchId,warehouseId:carton.warehouse_id,quantity:l.quantity,itemNameSnapshot:`${l.flavourSnapshot} ${l.sizeSnapshot}`})),"Reserved","Packed","CARTON_RESERVATION_RELEASED",session,{cartonId,reason:"Reservation cancelled"});
+      s.cartons = s.cartons.map((c) => c.id === cartonId ? appendCartonActivity({ ...c, status: "Packed", reserved_destination_id: null, reserved_location_id: null }, cartonActivity(c.id, "RESERVATION_CANCELLED", "Carton reservation cancelled", session, {}, ts)) : c);
       s.activity.unshift(logEntry("Reservation cancelled", `Box ${carton.code} returned to available stock`, "dispatch"));
     });
   }
 
-  function dispatchCarton(cartonId) {
+  function dispatchCarton(cartonId, dispatchDetails = {}) {
     const carton = store.cartons.find((c) => c.id === cartonId);
     if (!carton || carton.status !== "Reserved") return;
     const batch = store.batches.find((b) => b.id === carton.batch_id);
     const product = store.products.find((p) => p.id === batch.product_id);
-    const dest = store.destinations.find((d) => d.id === carton.reserved_destination_id);
+    const dest = store.destinations.map(normalizeDestination).find((d) => d.id === carton.reserved_destination_id);
     const loc = dest?.locations.find((l) => l.id === carton.reserved_location_id);
     patch((s) => {
-      s.cartons = s.cartons.map((c) => (c.id === cartonId ? { ...c, status: "Dispatched" } : c));
-      s.dispatches.unshift({ id: uid("DIS"), carton_id: cartonId, destination_id: carton.reserved_destination_id, location_id: carton.reserved_location_id, time: now() });
-      s.activity.unshift(logEntry("Carton dispatched", `Box ${carton.code} (${product.flavour} · ${product.size}) verified and dispatched → ${dest?.name}${loc ? ` — ${loc.label}` : ""}`, "dispatch"));
+      const ts = now();
+      const warehouse = store.warehouses.find((w) => w.id === carton.warehouse_id);
+      const dispatchId = uid("DIS");
+      transitionFinishedGoods(s,normalizeCarton(carton,store).lines.map(l=>({skuId:l.skuId||l.productId,productionBatchId:l.productionBatchId,warehouseId:carton.warehouse_id,quantity:l.quantity,itemNameSnapshot:`${l.flavourSnapshot} ${l.sizeSnapshot}`})),"Reserved","Dispatched","CARTON_DISPATCHED",session,{cartonId,dispatchId,destinationId:carton.reserved_destination_id,locationId:carton.reserved_location_id,reason:`Dispatched to ${dest?.name||"destination"}`});
+      s.cartons = s.cartons.map((c) => c.id === cartonId ? appendCartonActivity({ ...c, status: "Dispatched", dispatchedBy: session?.name || "Unknown", dispatchedById: session?.id || null, dispatchedAt: ts, transportProvider: dispatchDetails.transportProvider || "", trackingNumber: dispatchDetails.trackingNumber || "", vehicleNumber: dispatchDetails.vehicleNumber || "", driverName: dispatchDetails.driverName || "", driverPhone: dispatchDetails.driverPhone || "", dispatchNotes: dispatchDetails.dispatchNotes || "", destinationNameSnapshot: dest?.name || "", destinationCodeSnapshot: dest?.destinationCode || "", locationLabelSnapshot: loc?.label || "", deliveryAddressSnapshot: makeDispatchSnapshot(dest, loc).delivery_address_snapshot, destinationContactSnapshot: makeDispatchSnapshot(dest, loc).destination_contact_snapshot, warehouseNameSnapshot: warehouse?.name || c.warehouseNameSnapshot, productSnapshots: (c.lines || []).map((l) => ({ productName: l.productNameSnapshot, flavour: l.flavourSnapshot, size: l.sizeSnapshot, batchCode: l.batchCodeSnapshot, quantity: l.quantity })) }, cartonActivity(c.id, "CARTON_DISPATCHED", `Dispatched${dispatchDetails.transportProvider ? ` through ${dispatchDetails.transportProvider}` : ""}`, session, dispatchDetails, ts)) : c);
+      s.dispatches.unshift({ id: dispatchId, cartonId, carton_id: cartonId, warehouseId: carton.warehouse_id, destinationId: carton.reserved_destination_id, destination_id: carton.reserved_destination_id, locationId: carton.reserved_location_id, location_id: carton.reserved_location_id, dispatchedAt: ts, time: ts, dispatchedById: session?.id||null, dispatchedByName: session?.name||"Unknown", transportMode: dispatchDetails.transportMode||"Other", trackingNumber: dispatchDetails.trackingNumber||"", courierOrDriver: dispatchDetails.courierOrDriver||dispatchDetails.driverName||"", vehicleNumber: dispatchDetails.vehicleNumber||"", contactNumber: dispatchDetails.contactNumber||dispatchDetails.driverPhone||"", notes: dispatchDetails.dispatchNotes||"", destinationSnapshot:{name:dest?.name||"",code:dest?.destinationCode||""}, locationSnapshot:makeDispatchSnapshot(dest,loc), cartonSnapshot:{code:carton.code,totalUnits:carton.totalUnits,lines:normalizeCarton(carton,store).lines.map(l=>({...l}))}, ...makeDispatchSnapshot(dest, loc) });
+      s.activity.unshift(logEntry("Carton dispatched", `Box ${carton.code} verified and dispatched → ${dest?.name}${loc ? ` — ${loc.label}` : ""}`, "dispatch"));
     });
   }
 
   function returnCarton(cartonId) {
     const carton = store.cartons.find((c) => c.id === cartonId);
-    if (!carton || carton.status !== "Dispatched") return;
+    if (!carton || !["Dispatched", "In Transit", "Delivered"].includes(carton.status)) return;
     patch((s) => {
-      s.cartons = s.cartons.map((c) => (c.id === cartonId ? { ...c, status: "Sealed", reserved_destination_id: null, reserved_location_id: null } : c));
+      const ts = now();
+      transitionFinishedGoods(s,normalizeCarton(carton,store).lines.map(l=>({skuId:l.skuId||l.productId,productionBatchId:l.productionBatchId,warehouseId:carton.warehouse_id,quantity:l.quantity,itemNameSnapshot:`${l.flavourSnapshot} ${l.sizeSnapshot}`})),"Dispatched","Returned","FINISHED_GOODS_RETURNED",session,{cartonId,reason:"Carton returned"});
+      s.cartons = s.cartons.map((c) => c.id === cartonId ? appendCartonActivity({ ...c, status: "Returned", returnedAt: ts }, cartonActivity(c.id, "CARTON_RETURNED", "Carton returned", session, {}, ts)) : c);
       s.activity.unshift(logEntry("Carton returned", `Box ${carton.code} returned to warehouse`, "dispatch"));
     });
+  }
+
+  function advanceCartonStatus(cartonId, nextStatus) {
+    const carton = store.cartons.find((c) => c.id === cartonId);
+    if (!carton || !canTransitionCarton(carton.status, nextStatus)) return;
+    patch((s) => { s.cartons = s.cartons.map((c) => {
+      if (c.id !== cartonId) return c;
+      const ts = now();
+      if (nextStatus === "Delivered") return appendCartonActivity({ ...c, status: nextStatus, deliveredAt: ts }, cartonActivity(c.id, "CARTON_DELIVERED", "Carton delivered", session, {}, ts));
+      return { ...c, status: nextStatus, inTransitAt: nextStatus === "In Transit" ? ts : c.inTransitAt };
+    }); });
+  }
+
+  function recordLabelPrinted(cartonId) {
+    patch((s) => { s.cartons = s.cartons.map((c) => c.id === cartonId ? appendCartonActivity(c, cartonActivity(c.id, "LABEL_PRINTED", "Carton label printed", session)) : c); });
   }
 
   /* Destinations are now created with their category and at least one
@@ -1344,6 +1373,77 @@ function TraceNutApp() {
       );
       s.activity.unshift(logEntry("Destination location added", `${dest?.name} — new location: ${label.trim()}`, "system"));
     });
+  }
+
+  /* Extended destination management. The original handlers above remain
+     untouched for backward reference, while this page uses guarded model-aware actions. */
+  function createManagedDestination(fields) {
+    if (Object.keys(validateDestination(fields, store.destinations)).length) return;
+    const first = fields.locations?.[0];
+    if (!first || Object.keys(validateLocation(first, [])).length) return;
+    patch((s) => {
+      const ts = now();
+      const id = uid("DST");
+      const location = normalizeLocation({ ...first, id: uid("LOC"), destinationId: id, isDefault: true, createdAt: ts, updatedAt: ts }, id);
+      const dest = normalizeDestination({ ...fields, id, destinationCode: fields.destinationCode.trim().toUpperCase(), name: fields.name.trim(), locations: [location], createdAt: ts, updatedAt: ts });
+      s.destinations.unshift(dest);
+      s.activity.unshift(logEntry("Destination added", `${dest.category} — ${dest.name} (${location.label})`, "system"));
+    });
+  }
+
+  function updateManagedDestination(destinationId, fields) {
+    if (Object.keys(validateDestination(fields, store.destinations, destinationId)).length) return;
+    patch((s) => {
+      s.destinations = s.destinations.map((d) => d.id === destinationId ? normalizeDestination({ ...d, ...fields, id: d.id, locations: d.locations, destinationCode: fields.destinationCode.trim().toUpperCase(), updatedAt: now() }) : d);
+      s.activity.unshift(logEntry("Destination updated", fields.name, "system"));
+    });
+  }
+
+  function toggleManagedDestinationStatus(destinationId) {
+    patch((s) => { s.destinations = s.destinations.map((d) => d.id === destinationId ? { ...d, status: d.status === "Inactive" ? "Active" : "Inactive", updatedAt: now() } : d); });
+  }
+
+  function deleteManagedDestination(destinationId) {
+    if (destinationReferences(store, destinationId).referenced) return;
+    patch((s) => { s.destinations = s.destinations.filter((d) => d.id !== destinationId); });
+  }
+
+  function addManagedLocation(destinationId, fields) {
+    const dest = store.destinations.map(normalizeDestination).find((d) => d.id === destinationId);
+    if (!dest || Object.keys(validateLocation(fields, dest.locations)).length) return;
+    patch((s) => { s.destinations = s.destinations.map((d) => d.id === destinationId ? {
+      ...d,
+      locations: enforceDefaultLocation([...d.locations, normalizeLocation({ ...fields, id: uid("LOC"), destinationId, isDefault: false, createdAt: now(), updatedAt: now() }, destinationId)]),
+      updatedAt: now(),
+    } : d); });
+  }
+
+  function updateManagedLocation(destinationId, locationId, fields) {
+    const dest = store.destinations.map(normalizeDestination).find((d) => d.id === destinationId);
+    if (!dest || Object.keys(validateLocation(fields, dest.locations, locationId)).length) return;
+    patch((s) => { s.destinations = s.destinations.map((d) => d.id === destinationId ? {
+      ...d,
+      locations: enforceDefaultLocation(d.locations.map((l) => l.id === locationId ? normalizeLocation({ ...l, ...fields, id: l.id, destinationId, updatedAt: now() }, destinationId) : l)),
+      updatedAt: now(),
+    } : d); });
+  }
+
+  function setManagedDefaultLocation(destinationId, locationId) {
+    patch((s) => { s.destinations = s.destinations.map((d) => d.id === destinationId ? { ...d, locations: d.locations.map((l) => ({ ...l, isDefault: l.id === locationId && l.status === "Active" })), updatedAt: now() } : d); });
+  }
+
+  function toggleManagedLocationStatus(destinationId, locationId) {
+    patch((s) => { s.destinations = s.destinations.map((d) => {
+      if (d.id !== destinationId) return d;
+      const locations = d.locations.map((l) => l.id === locationId ? { ...l, status: l.status === "Inactive" ? "Active" : "Inactive", updatedAt: now() } : l);
+      return { ...d, locations: enforceDefaultLocation(locations), updatedAt: now() };
+    }); });
+  }
+
+  function deleteManagedLocation(destinationId, locationId) {
+    const dest = store.destinations.find((d) => d.id === destinationId);
+    if (!dest || dest.locations.length <= 1 || locationReferences(store, locationId).referenced) return;
+    patch((s) => { s.destinations = s.destinations.map((d) => d.id === destinationId ? { ...d, locations: enforceDefaultLocation(d.locations.filter((l) => l.id !== locationId)), updatedAt: now() } : d); });
   }
 
   /* Warehouses are their own registry — full operational detail, not
@@ -1453,7 +1553,7 @@ function TraceNutApp() {
     const material = store.rawMaterials.find((m) => m.id === receipt.material_id);
     patch((s) => {
       s.pendingReceipts = s.pendingReceipts.filter((r) => r.id !== receiptId);
-      s.rawMaterials = s.rawMaterials.map((m) => (m.id === receipt.material_id ? { ...m, stock: m.stock + receipt.qty } : m));
+      applyStockReceipt(s, { itemId: receipt.material_id, quantity: receipt.qty, unitOfMeasure: material.unit, reason: `Approved receipt ${receipt.grn}` }, session);
       const binNote = bin ? `, stored at ${bin}` : "";
       if (material.tracked) {
         const existingLots = s.materialLots.filter((l) => l.material_id === receipt.material_id);
@@ -1476,12 +1576,26 @@ function TraceNutApp() {
     });
   }
 
+  function manuallyAdjustMaterial(materialId, quantity, adjustmentDirection, reason) {
+    if (session?.role !== "Admin" || !reason?.trim()) return { error: "Admin access and a reason are required." };
+    let result;
+    patch((s) => { result = adjustStock(s, { itemId: materialId, quantity, adjustmentDirection, reason: reason.trim() }, session); });
+    return result;
+  }
+  function createStockReceiptRecord(fields) { let result; patch((s) => { result = createReceipt(s, fields, session); }); return result; }
+  function inspectStockReceipt(receiptId, fields) { let result; patch((s) => { result = inspectReceipt(s, receiptId, fields, session); }); return result; }
+  function resolveReceiptQuarantine(receiptId, action, quantity, reason) { let result; patch((s) => { result = resolveQuarantine(s, receiptId, action, quantity, reason, session); }); return result; }
+  function processRejectedReceipt(receiptId, action, quantity, details) { let result; patch((s) => { result = disposeRejected(s, receiptId, action, quantity, details, session); }); return result; }
+
   function addProduct(lineId, newLineName, flavour, size, code) {
     if (!flavour || !size) return;
     patch((s) => {
       let finalLineId = lineId;
       if (lineId === "__new__") {
-        const newLine = { id: uid("LINE"), name: newLineName.trim() };
+        const codeBase = newLineName.trim().replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() || "PL";
+        const code = s.productLines.some((l) => l.code === codeBase) ? `${codeBase}${s.productLines.length + 1}` : codeBase;
+        const ts = now();
+        const newLine = { id: uid("LINE"), code, name: newLineName.trim(), description: "", status: "Active", createdAt: ts, updatedAt: ts };
         s.productLines.unshift(newLine);
         finalLineId = newLine.id;
         s.activity.unshift(logEntry("Product line created", `${newLine.name} — a new product line, separate from every existing one`, "system"));
@@ -1489,7 +1603,7 @@ function TraceNutApp() {
       const lineName = s.productLines.find((l) => l.id === finalLineId)?.name || "?";
       const existingForFlavour = s.products.find((p) => p.line_id === finalLineId && p.flavour.toLowerCase() === flavour.toLowerCase());
       const finalCode = existingForFlavour ? existingForFlavour.code : code || "000";
-      s.products.unshift({ id: uid("PRD"), line_id: finalLineId, flavour, size, code: finalCode });
+      s.products.unshift(applyOfficialVariantFields({ id: uid("PRD"), line_id: finalLineId, flavour, size, code: finalCode, lotCodePrefix: finalCode, retailBarcode: "" }));
       s.activity.unshift(logEntry("Product added", `${lineName} — ${flavour} · ${size}, code ${finalCode}`, "system"));
     });
   }
@@ -1499,8 +1613,17 @@ function TraceNutApp() {
   function editProduct(productId, changes) {
     const product = store.products.find((p) => p.id === productId);
     const line = store.productLines.find((l) => l.id === product?.line_id);
+    if (changes.retailBarcode !== undefined) {
+      const barcode = changes.retailBarcode.trim();
+      if (!isValidRetailEan13(barcode)) return;
+      if (store.products.some((p) => p.id !== productId && p.retailBarcode === barcode)) return;
+    }
     patch((s) => {
-      s.products = s.products.map((p) => p.id === productId ? { ...p, ...changes } : p);
+      s.products = s.products.map((p) => {
+        if (p.id !== productId) return p;
+        const syncedChanges = changes.lotCodePrefix !== undefined ? { ...changes, code: changes.lotCodePrefix } : changes;
+        return applyOfficialVariantFields({ ...p, ...syncedChanges });
+      });
       const changed = Object.entries(changes).map(([k, v]) => `${k}: "${product[k]}" → "${v}"`).join(", ");
       s.activity.unshift(logEntry("Product edited", `${line?.name} — ${product.flavour} · ${product.size}: ${changed}`, "system"));
     });
@@ -1515,6 +1638,11 @@ function TraceNutApp() {
     });
   }
 
+  function saveProductLineMaster(values) { let result={success:true}; patch(s=>{const before=s.productLines.find(x=>x.id===values.id);const next={...before,...values,id:values.id||uid("LINE"),code:values.code.trim().toUpperCase(),name:values.name.trim(),createdAt:before?.createdAt||now(),updatedAt:now()};s.productLines=before?s.productLines.map(x=>x.id===next.id?next:x):[next,...s.productLines];auditMaster(s,before?"PRODUCT_LINE_UPDATED":"PRODUCT_LINE_CREATED",next.id,before,next,session);});return result; }
+  function saveParentProduct(values) { let result={success:true}; patch(s=>{const before=s.productMasters.find(x=>x.id===values.id);const next={...before,...values,id:values.id||uid("PRODUCT"),name:values.name.trim(),flavour:values.flavour.trim(),createdAt:before?.createdAt||now(),updatedAt:now()};s.productMasters=before?s.productMasters.map(x=>x.id===next.id?next:x):[next,...s.productMasters];s.products=s.products.map(x=>x.productId===next.id?{...x,productName:next.name,flavour:next.flavour||next.name}:x);auditMaster(s,before?"PRODUCT_UPDATED":"PRODUCT_CREATED",next.id,before,next,session);});return result; }
+  function saveSkuMaster(values) { let result={success:true}; patch(s=>{const before=s.products.find(x=>x.id===values.id),parent=s.productMasters.find(x=>x.id===values.productId);const size=displayPackSize(values.packSizeValue,values.packSizeUnit);const next={...before,...values,id:values.id||uid("SKU"),productLineId:parent.productLineId,line_id:parent.productLineId,productName:parent.name,flavour:parent.flavour||parent.name,skuCode:values.skuCode.trim().toUpperCase(),retailBarcode:String(values.retailBarcode||""),lotCodePrefix:String(values.lotCodePrefix||""),code:String(values.lotCodePrefix||""),packSizeValue:Number(values.packSizeValue),displayPackSize:size,packSize:size,size,unitWeight:Number(values.packSizeValue),unitWeightUom:values.packSizeUnit,createdAt:before?.createdAt||now(),updatedAt:now()};s.products=before?s.products.map(x=>x.id===next.id?next:x):[next,...s.products];auditMaster(s,before?"SKU_UPDATED":"SKU_CREATED",next.id,before,next,session);});return result; }
+  function toggleMaster(kind,id){patch(s=>{const key=kind==="line"?"productLines":kind==="product"?"productMasters":"products",before=s[key].find(x=>x.id===id),next={...before,status:before.status==="Active"?"Inactive":"Active",updatedAt:now()};s[key]=s[key].map(x=>x.id===id?next:x);auditMaster(s,`${kind.toUpperCase()}_${next.status.toUpperCase()}`,id,before,next,session);});}
+
   /* Add a raw material — now accepts an optional `flavours` array so
      accountability captures exactly what scope the material was created
      with: shared across the whole line, or specific to one flavour. */
@@ -1523,9 +1651,22 @@ function TraceNutApp() {
     const lineName = store.productLines.find((l) => l.id === lineId)?.name || "?";
     const scopeNote = flavours && flavours.length ? `flavour: ${flavours.join(", ")}` : "shared across all flavours";
     patch((s) => {
-      s.rawMaterials.unshift({ id: uid("RM"), line_id: lineId, name, unit, stock: 0, reorderAt: reorderAt || 0, tracked, flavours: flavours || null });
+      const base = name.replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toUpperCase() || "MAT"; const materialCode = s.rawMaterials.some((m) => m.materialCode === base) ? `${base}-${s.rawMaterials.length + 1}` : base; const ts = now();
+      s.rawMaterials.unshift({ id: uid("RM"), materialCode, line_id: lineId, name, category: "Other", unitOfMeasure: unit, unit, stock: 0, applicabilityType: "Selected Product Lines", applicableProductLineIds: [lineId], applicableSkuIds: [], lotTrackingRequired: tracked, expiryTrackingRequired: false, reorderPoint: reorderAt || 0, reorderAt: reorderAt || 0, minimumStock: 0, maximumStock: 0, status: "Active", defaultSupplier: "", storageConditions: "", tracked, flavours: flavours || null, createdAt: ts, updatedAt: ts });
       s.activity.unshift(logEntry("Material added", `${name} (${unit}) for ${lineName} — ${scopeNote} — ${tracked ? "lot tracked" : "not tracked"}`, "system"));
     });
+  }
+
+  function saveMaterialMaster(fields, existingId = null) {
+    const duplicate = store.rawMaterials.some((m) => m.id !== existingId && String(m.materialCode || "").toUpperCase() === fields.materialCode.toUpperCase());
+    if (duplicate) return { error: "Material code already exists." };
+    patch((s) => {
+      const ts = now();
+      if (existingId) s.rawMaterials = s.rawMaterials.map((m) => m.id === existingId ? normalizeMaterial({ ...m, ...fields, id: m.id, stock: m.stock, createdAt: m.createdAt, updatedAt: ts, line_id: fields.applicabilityType === "Selected Product Lines" && fields.applicableProductLineIds.length === 1 ? fields.applicableProductLineIds[0] : m.line_id, unit: fields.unitOfMeasure, reorderAt: fields.reorderPoint, tracked: fields.lotTrackingRequired }) : m);
+      else s.rawMaterials.unshift(normalizeMaterial({ ...fields, id: uid("RM"), stock: 0, unit: fields.unitOfMeasure, reorderAt: fields.reorderPoint, tracked: fields.lotTrackingRequired, line_id: fields.applicabilityType === "Selected Product Lines" && fields.applicableProductLineIds.length === 1 ? fields.applicableProductLineIds[0] : null, createdAt: ts, updatedAt: ts }));
+      s.activity.unshift(logEntry(existingId ? "Material updated" : "Material added", `${fields.materialCode} — ${fields.name}`, "inventory"));
+    });
+    return { success: true };
   }
 
   /* Recipes are keyed by line + size + flavour so two different flavours at
@@ -1584,12 +1725,12 @@ function TraceNutApp() {
   const initials = session.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
   return (
-    <div style={{ minHeight: "100vh", background: PAPER, fontFamily: SANS, color: INK }} onClick={() => { setShowCreateMenu(false); setShowUserMenu(false); }}>
+    <div className="premium-app" style={{ minHeight: "100vh", background: PAPER, fontFamily: SANS, color: INK }} onClick={() => { setShowCreateMenu(false); setShowUserMenu(false); }}>
       <style>{FONT_IMPORT}</style>
 
       {/* thin utility strip — hidden on mobile to save vertical space */}
       {!isMobile && (
-        <div style={{ background: "#fff", borderBottom: `1px solid ${LINE}`, padding: "7px 24px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, color: SLATE }}>
+        <div className="premium-utility" style={{ background: "#fff", borderBottom: `1px solid ${LINE}`, padding: "7px 24px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, color: SLATE }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ width: 7, height: 7, borderRadius: 99, background: AMBER, display: "inline-block" }} />
             Prototype — data lives in this browser tab and resets on refresh
@@ -1599,15 +1740,21 @@ function TraceNutApp() {
       )}
 
       {/* main nav — full horizontal bar on desktop, compact top bar + fixed bottom tab bar on mobile */}
-      <div style={{ background: NAVY, padding: isMobile ? "0 16px" : "0 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center" }}>
-          <div style={{ fontSize: 18, fontWeight: 800, color: "#fff", marginRight: isMobile ? 0 : 34, letterSpacing: 0.2, padding: isMobile ? "12px 0" : 0 }}>
-            Trace<span style={{ color: BLUE }}>Nut</span>
+      <div className="premium-nav" style={{ background: NAVY, padding: isMobile ? "0 16px" : "0 24px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div className="premium-nav-main" style={{ display: "flex", alignItems: "center" }}>
+          <div className="premium-logo-panel" style={{ fontSize: 18, fontWeight: 800, color: "#fff", marginRight: isMobile ? 0 : 24, letterSpacing: 0.2, padding: isMobile ? "8px 0" : 0 }}>
+            <span className="premium-official-logo"><img src={nutrithyHorizontalLogo} alt="Nutrithy Wellness" /></span>
+            <span className="premium-product-name">Trace<span style={{ color: BLUE }}>Nut</span></span>
           </div>
           {!isMobile && NAV.map((n) => (
             <div
+              className={`premium-nav-item ${tab === n.key ? "is-active" : ""}`}
               key={n.key}
               onClick={() => setTab(n.key)}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab(n.key); } }}
+              role="button"
+              tabIndex={0}
+              aria-current={tab === n.key ? "page" : undefined}
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -1625,7 +1772,7 @@ function TraceNutApp() {
           ))}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: isMobile ? 8 : 10, position: "relative" }}>
+        <div className="premium-nav-actions" style={{ display: "flex", alignItems: "center", gap: isMobile ? 8 : 10, position: "relative" }}>
           <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
             <Button
               kind="primary"
@@ -1657,7 +1804,7 @@ function TraceNutApp() {
           </div>
 
           <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
-            <div
+            <div className="premium-user-avatar"
               onClick={() => setShowUserMenu((v) => !v)}
               style={{ width: 34, height: 34, borderRadius: 99, background: BLUE, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12.5, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}
             >
@@ -1680,18 +1827,30 @@ function TraceNutApp() {
       </div>
 
       {/* content — extra bottom padding on mobile so content never sits under the fixed bottom tab bar */}
-      <div style={{ padding: isMobile ? "16px 14px 78px" : "28px 32px" }}>
-        {tab === "dashboard" && <Dashboard store={store} setTab={setTab} />}
+      <main className="premium-content" style={{ padding: isMobile ? "16px 14px 78px" : "30px 32px" }}>
+        {tab === "dashboard" && <PremiumDashboard store={store} setTab={setTab} />}
         {tab === "inventory" && (
           <Inventory
             store={store}
+            currentUser={session}
+            setTab={setTab}
             onReceiveRaw={receiveRaw}
             onApproveReceipt={approveReceipt}
             onRejectReceipt={rejectReceipt}
+            onAdjustMaterial={manuallyAdjustMaterial}
+            onCreateReceipt={createStockReceiptRecord}
+            onInspectReceipt={inspectStockReceipt}
+            onResolveQuarantine={resolveReceiptQuarantine}
+            onProcessRejected={processRejectedReceipt}
             onRequestAddMaterial={() => setShowAddMaterial(true)}
+            onEditMaterial={(material) => { setEditingMaterial(material); setShowAddMaterial(true); }}
             onRequestAddProduct={() => setShowAddProduct(true)}
             onEditProduct={editProduct}
             onEditProductLine={editProductLine}
+            onSaveProductLine={saveProductLineMaster}
+            onSaveParentProduct={saveParentProduct}
+            onSaveSku={saveSkuMaster}
+            onToggleMaster={toggleMaster}
           />
         )}
         {tab === "production" && (
@@ -1710,18 +1869,33 @@ function TraceNutApp() {
           <Orders
             store={store}
             onPackCarton={packCarton}
+            onSealCarton={sealMixedCarton}
             onReserve={reserveCarton}
             onCancelReserve={cancelReservation}
             onDispatch={dispatchCarton}
             onReturn={returnCarton}
+            onAdvanceStatus={advanceCartonStatus}
+            onLabelPrinted={recordLabelPrinted}
             setTab={setTab}
           />
         )}
         {tab === "destinations" && (
-          <Destinations
-            store={store}
-            onAddDestination={addDestination}
-            onAddLocation={addDestinationLocation}
+          <DestinationsPage
+            destinations={normalizeDestinations(store.destinations)}
+            actions={{
+              addDestination: createManagedDestination,
+              updateDestination: updateManagedDestination,
+              toggleDestinationStatus: toggleManagedDestinationStatus,
+              deleteDestination: deleteManagedDestination,
+              addLocation: addManagedLocation,
+              updateLocation: updateManagedLocation,
+              setDefaultLocation: setManagedDefaultLocation,
+              toggleLocationStatus: toggleManagedLocationStatus,
+              deleteLocation: deleteManagedLocation,
+            }}
+            references={(id) => destinationReferences(store, id)}
+            locationReferences={(id) => locationReferences(store, id)}
+            ui={{ Card, Button, Field, Pill, inputStyle, isMobile, colors: { BLUE, SLATE, LINE, RED, AMBER, INK } }}
           />
         )}
         {tab === "warehouses" && (
@@ -1735,12 +1909,12 @@ function TraceNutApp() {
         )}
         {tab === "history" && <Accountability store={store} />}
         {tab === "settings" && <Settings store={store} onAddStaff={addStaff} />}
-      </div>
+      </main>
 
       {/* Fixed bottom tab bar — mobile only. Scrolls horizontally if it ever
           doesn't fit, so adding more tabs later never breaks the layout. */}
       {isMobile && (
-        <div
+        <div className="premium-mobile-nav"
           style={{
             position: "fixed",
             bottom: 0,
@@ -1758,6 +1932,10 @@ function TraceNutApp() {
             <div
               key={n.key}
               onClick={() => setTab(n.key)}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab(n.key); } }}
+              role="button"
+              tabIndex={0}
+              aria-current={tab === n.key ? "page" : undefined}
               style={{
                 flex: "1 0 64px",
                 display: "flex",
@@ -1788,14 +1966,14 @@ function TraceNutApp() {
         />
       )}
       {showAddMaterial && (
-        <AddMaterialModal
+        <MaterialForm
+          material={editingMaterial}
+          materials={store.rawMaterials}
           productLines={store.productLines}
           products={store.products}
-          onClose={() => setShowAddMaterial(false)}
-          onAdd={(lineId, name, unit, reorderAt, tracked, flavours) => {
-            addRawMaterial(lineId, name, unit, reorderAt, tracked, flavours);
-            setShowAddMaterial(false);
-          }}
+          onClose={() => { setShowAddMaterial(false); setEditingMaterial(null); }}
+          onSave={(fields) => { const result = saveMaterialMaster(fields, editingMaterial?.id); if (!result.error) { setShowAddMaterial(false); setEditingMaterial(null); } }}
+          ui={{ Modal, Button, Field, inputStyle, colors: { SLATE, LINE, RED, AMBER } }}
         />
       )}
     </div>
@@ -1860,7 +2038,108 @@ function Dashboard({ store, setTab }) {
 /* ============================================================
    INVENTORY
    ============================================================ */
-function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onRequestAddMaterial, onRequestAddProduct, onEditProduct, onEditProductLine }) {
+function PremiumDashboard({ store, setTab }) {
+  const lowStock = store.rawMaterials.filter((m) => m.stock < m.reorderAt);
+  const activeBatches = store.batches.filter((b) => b.stage !== "Sealed");
+  const finishedUnits = store.batches.reduce((sum, b) => sum + Number(b.remaining || 0), 0);
+  const packedCartons = store.cartons.filter((c) => ["Sealed", "Packed", "Reserved"].includes(c.status)).length;
+  const pendingDispatch = store.cartons.filter((c) => ["Sealed", "Packed", "Reserved"].includes(c.status)).length;
+  const pendingQc = (store.pendingReceipts || []).filter((r) => r.qualityStatus === "Pending Inspection").length;
+  const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const quickActions = [
+    ["Receive Stock", "Log materials and supplier lots", "inventory", "box"],
+    ["Create Batch", "Start a traceable production run", "production", "layers"],
+    ["Inspect Finished Goods", "Review quality and release stock", "inventory", "clipboard"],
+    ["Create Carton", "Pack approved finished goods", "dispatch", "box"],
+    ["Dispatch Carton", "Reserve and ship an order", "dispatch", "truck"],
+    ["Add Warehouse", "Register an operating location", "warehouses", "home"],
+    ["Add Destination", "Create a delivery destination", "destinations", "plus"],
+  ];
+  return (
+    <div className="dashboard-page">
+      <section className="dashboard-hero">
+        <div>
+          <div className="dashboard-eyebrow">Operations command center</div>
+          <h1>Good day, team.</h1>
+          <p>Inventory, production and dispatch—connected in one traceable flow.</p>
+          <div className="dashboard-context"><span /> All warehouse locations <i>•</i> {today}</div>
+        </div>
+        <Button kind="primary" onClick={() => setTab("inventory")} style={{ display: "inline-flex", alignItems: "center", gap: 7 }}><Icon name="plus" size={15} color="#fff" /> Receive stock</Button>
+      </section>
+      <section className="dashboard-kpis" aria-label="Operational key metrics">
+        {[
+          ["Raw materials", store.rawMaterials.length, "materials tracked", "inventory", "box", "rose"],
+          ["Active batches", activeBatches.length, "currently in production", "production", "layers", "plum"],
+          ["Finished goods", finishedUnits, "units available", "inventory", "clipboard", "green"],
+          ["Packed cartons", packedCartons, "ready or reserved", "dispatch", "box", "navy"],
+          ["Pending dispatch", pendingDispatch, "awaiting movement", "dispatch", "truck", "amber"],
+          ["Low-stock alerts", lowStock.length, lowStock.length ? "requires attention" : "all stock healthy", "inventory", "clipboard", lowStock.length ? "red" : "green"],
+        ].map(([label, value, helper, target, icon, tone]) => (
+          <button className={`dashboard-kpi tone-${tone}`} key={label} onClick={() => setTab(target)}>
+            <span className="kpi-icon"><Icon name={icon} size={18} /></span>
+            <span className="kpi-copy"><small>{label}</small><strong>{value}</strong><em>{helper}</em></span>
+            <span className="kpi-arrow">↗</span>
+          </button>
+        ))}
+      </section>
+      <FlowLedger store={store} setTab={setTab} />
+      <section className="dashboard-section">
+        <div className="section-heading"><div><span>Move work forward</span><h2>Quick actions</h2></div><p>Shortcuts into your most-used operational workflows.</p></div>
+        <div className="quick-action-grid">
+          {quickActions.map(([label, helper, target, icon], index) => (
+            <button key={label} className="quick-action" onClick={() => setTab(target)} style={{ "--delay": `${index * 35}ms` }}>
+              <span className="quick-icon"><Icon name={icon} size={20} /></span><span><b>{label}</b><small>{helper}</small></span><em>→</em>
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="dashboard-section">
+        <div className="section-heading"><div><span>Live operating picture</span><h2>Operations overview</h2></div><p>Every layer remains connected to its source records.</p></div>
+        <div className="operations-grid">
+          {[
+            ["Inventory", `${store.rawMaterials.length} materials`, lowStock.length ? `${lowStock.length} low-stock alerts` : "Healthy stock position", "inventory", 82],
+            ["Production", `${activeBatches.length} active batches`, `${store.batches.length} batches recorded`, "production", activeBatches.length ? 58 : 8],
+            ["Finished goods", `${finishedUnits} units`, pendingQc ? `${pendingQc} pending inspection` : "No pending QC", "inventory", finishedUnits ? 66 : 8],
+            ["Cartons", `${packedCartons} packed`, `${store.cartons.length} total cartons`, "dispatch", packedCartons ? 64 : 8],
+            ["Dispatch", `${pendingDispatch} pending`, `${store.dispatches.length} dispatch records`, "dispatch", pendingDispatch ? 48 : 8],
+          ].map(([label, value, helper, target, progress]) => (
+            <button className="operation-card" key={label} onClick={() => setTab(target)}>
+              <span><b>{label}</b><em>{value}</em></span><small>{helper}</small><i><span style={{ width: `${progress}%` }} /></i>
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="dashboard-detail-grid">
+        <Card style={{ padding: 0, overflow: "hidden" }}>
+          <div className="card-heading"><div><span>Traceability timeline</span><h2>Recent activity</h2></div><Button kind="ghost" onClick={() => setTab("history")}>Full log →</Button></div>
+          <div className="activity-list">
+            {store.activity.slice(0, 6).map((a) => <div className="activity-item" key={a.id}><span className={`activity-dot activity-${a.tag || "system"}`} /><div><b>{a.action}</b><p>{a.detail}</p><small>by {a.user}</small></div><time>{fmtTime(a.time)}</time></div>)}
+          </div>
+        </Card>
+        <Card>
+          <div className="card-heading compact"><div><span>Priority queue</span><h2>Needs attention</h2></div></div>
+          {lowStock.length === 0 && pendingQc === 0 && pendingDispatch === 0 && <div className="attention-empty"><span>✓</span><b>Operations look healthy</b><small>No urgent inventory, QC or dispatch items.</small></div>}
+          {lowStock.map((m) => <div className="attention-row" key={m.id}><span><b>{m.name}</b><small>Below reorder point</small></span><Pill text={`${m.stock} ${m.unit} left`} tone="warn" /></div>)}
+          {pendingQc > 0 && <div className="attention-row"><span><b>Quality inspection</b><small>Incoming receipts awaiting QC</small></span><Pill text={`${pendingQc} pending`} tone="warn" /></div>}
+          {pendingDispatch > 0 && <div className="attention-row"><span><b>Dispatch queue</b><small>Cartons ready to move</small></span><Pill text={`${pendingDispatch} pending`} tone="blue" /></div>}
+        </Card>
+      </div>
+      <section className="dashboard-section product-showcase">
+        <div className="section-heading"><div><span>Product portfolio</span><h2>Makhana flavour range</h2></div><p>Operational product masters remain available in Inventory.</p></div>
+        <div className="flavour-grid">
+          {["Korean BBQ", "Lemon Sriracha", "Peanut Butter", "Truffle & Parmesan"].map((flavour, index) => (
+            <button key={flavour} className={`flavour-card flavour-${index + 1}`} onClick={() => setTab("inventory")}>
+              <span className="flavour-orbit"><i /><i /></span><small>Nutrithy Makhana</small><b>{flavour}</b>
+              <em>{store.products.filter((p) => p.flavour === flavour).length} SKU variants</em><span className="flavour-link">View products →</span>
+            </button>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Inventory({ store, currentUser, onReceiveRaw, onApproveReceipt, onRejectReceipt, onAdjustMaterial, onCreateReceipt, onInspectReceipt, onResolveQuarantine, onProcessRejected, onRequestAddMaterial, onEditMaterial, onRequestAddProduct, onEditProduct, onEditProductLine, onSaveProductLine, onSaveParentProduct, onSaveSku, onToggleMaster, setTab }) {
   const [view, setView] = useState("raw");
   const [qtyById, setQtyById] = useState({});
   const [supplierById, setSupplierById] = useState({});
@@ -1868,6 +2147,10 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
   const [binDraft, setBinDraft] = useState({}); // rack/shelf/bin per pending receipt
   const [rejectingId, setRejectingId] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
+  const [historyMaterial, setHistoryMaterial] = useState(null);
+  const [receivingMaterial, setReceivingMaterial] = useState(null);
+  const [inspectingReceipt, setInspectingReceipt] = useState(null);
+  const [viewingReceipt, setViewingReceipt] = useState(null);
 
   const finishedByProduct = sortProducts(store.products).map((p) => {
     const productBatches = store.batches.filter((b) => b.product_id === p.id);
@@ -1883,26 +2166,34 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
   function toggleLots(materialId) {
     setExpandedLots((e) => ({ ...e, [materialId]: !e[materialId] }));
   }
+  function applicabilitySummary(material) {
+    if (material.applicabilityType === "All Product Lines") return "All Product Lines";
+    if (material.applicabilityType === "Selected Product Lines") return material.applicableProductLineIds.map((id) => store.productLines.find((l) => l.id === id)?.name).filter(Boolean).join(", ") || "No product lines selected";
+    const names = material.applicableSkuIds.map((id) => store.products.find((p) => p.id === id)).filter(Boolean).map((p) => `${p.flavour} ${p.packSize || p.size}`);
+    return names.length <= 2 ? names.join(", ") : `${names.length} selected SKUs`;
+  }
 
   return (
-    <div>
-      <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 16 }}>Inventory</div>
+    <div className="inventory-page module-page">
+      <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800, marginBottom: 16 }}>Inventory</div>
 
       {/* sub-tab row */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderBottom: `1px solid ${LINE}`, marginBottom: 20 }}>
-        <div style={{ display: "flex", gap: 22, flexWrap: "wrap" }}>
-          {[{ key: "raw", label: "Raw Materials" }, { key: "products", label: "Products" }, { key: "finished", label: "Finished Goods" }].map((t) => (
-            <div
+      <div className="module-tabs-shell" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderBottom: `1px solid ${LINE}`, marginBottom: 20 }}>
+        <div className="module-tabs" style={{ display: "flex", gap: 22, flexWrap: "wrap" }}>
+          {[{ key: "raw", label: "Raw Materials" }, { key: "incoming", label: "Incoming Stock" }, { key: "products", label: "Products" }, { key: "finished", label: "Finished Goods" }].map((t) => (
+            <button
+              type="button"
+              className={`module-tab ${view === t.key ? "is-active" : ""}`}
               key={t.key}
               onClick={() => setView(t.key)}
-              style={{ padding: "10px 2px", cursor: "pointer", fontSize: 13.5, fontWeight: 600, color: view === t.key ? BLUE : SLATE, borderBottom: view === t.key ? `2px solid ${BLUE}` : "2px solid transparent", whiteSpace: "nowrap" }}
+              style={{ padding: "10px 2px", cursor: "pointer", fontSize: 13.5, fontWeight: 600, color: view === t.key ? BLUE : SLATE, border: 0, background: "transparent", borderBottom: view === t.key ? `2px solid ${BLUE}` : "2px solid transparent", whiteSpace: "nowrap" }}
             >
               {t.label}
-            </div>
+            </button>
           ))}
         </div>
         {view === "raw" && <Button kind="primary" onClick={onRequestAddMaterial} style={{ marginBottom: 8 }}>+ Add material</Button>}
-        {view === "products" && <Button kind="primary" onClick={onRequestAddProduct} style={{ marginBottom: 8 }}>+ Add product</Button>}
+        {view === "products" && <span />}
       </div>
 
       {view === "raw" && (
@@ -1961,9 +2252,9 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
               })}
             </Card>
           )}
-          <Card>
+          <Card className="inventory-material-card">
           <div style={{ fontSize: 12, color: SLATE, marginBottom: 14 }}>
-            Materials are kept separate per product line — and within Makhana, per flavour. Empty foil is shared across all flavours; everything else (raw makhana, box, packet, sticker) has a separate stock for each flavour so nothing mixes.
+            Materials can apply to all product lines, selected product lines, or selected SKUs. Stock is derived from warehouse-level balances, and every approved change creates a movement.
           </div>
           {[...store.productLines]
             .sort((a, b) => a.name.localeCompare(b.name))
@@ -1975,30 +2266,43 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
               function MaterialRow({ m }) {
                 const lots = store.materialLots.filter((l) => l.material_id === m.id);
                 const openLots = lots.filter((l) => l.remaining > 0).length;
+                const balances = store.inventoryBalances.filter((b) => b.itemType === "Material" && b.itemId === m.id);
+                const totals = balances.reduce((a, b) => ({ onHand: a.onHand + b.onHand, reserved: a.reserved + b.reserved, available: a.available + b.available, pendingInspection: a.pendingInspection + (b.pendingInspection||0), quarantined: a.quarantined + b.quarantined, rejected:a.rejected+(b.rejected||0) }), { onHand: 0, reserved: 0, available: 0, pendingInspection:0, quarantined: 0,rejected:0 });
                 return (
                   <>
-                    <tr>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
+                    <tr className="material-row">
+                      <td className="material-identity" data-label="Material" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
                         <div style={{ fontSize: 13, fontWeight: 600 }}>{m.name}</div>
+                        <div style={{ fontSize: 10.5, color: SLATE }}>{m.materialCode} · {m.category} · {m.status}</div>
+                        <div style={{ fontSize: 10.5, color: SLATE }}>{applicabilitySummary(m)}</div>
                         {m.tracked && lots.length > 0 && (
                           <button onClick={() => toggleLots(m.id)} style={{ border: "none", background: "none", color: BLUE, fontSize: 11, cursor: "pointer", padding: 0, marginTop: 3, fontFamily: SANS }}>
                             {expandedLots[m.id] ? "▲ Hide lots" : `▾ View lots (${openLots} open)`}
                           </button>
                         )}
                       </td>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}><b>{m.stock} {m.unit}</b></td>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>{m.reorderAt} {m.unit}</td>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
+                      <td className="material-stock" data-label="Current stock" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
+                        <div className="stock-total">{totals.onHand} <small>{m.unit}</small></div>
+                        <div className="stock-breakdown">
+                          {[["Available", totals.available], ["Reserved", totals.reserved], ["Pending", totals.pendingInspection], ["Quarantine", totals.quarantined], ["Rejected", totals.rejected]].map(([label, value]) => <span key={label}><small>{label}</small><b>{value}</b></span>)}
+                        </div>
+                      </td>
+                      <td className="material-reorder" data-label="Reorder point" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>{m.reorderAt} {m.unit}</td>
+                      <td className="material-status" data-label="Status" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
                         {m.stock < m.reorderAt ? <Pill text="Low" tone="warn" /> : <Pill text="Healthy" tone="good" />}
                       </td>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
+                      <td className="material-tracking" data-label="Tracking" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
                         {m.tracked ? <Pill text="Lot tracked" tone="blue" /> : <Pill text="Not tracked" tone="default" />}
                       </td>
-                      <td style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <input type="number" placeholder="qty" value={qtyById[m.id] || ""} onChange={(e) => setQtyById((q) => ({ ...q, [m.id]: e.target.value }))} style={{ ...inputStyle, width: 60 }} />
-                          <input placeholder="supplier" value={supplierById[m.id] || ""} onChange={(e) => setSupplierById((q) => ({ ...q, [m.id]: e.target.value }))} style={{ ...inputStyle, width: 100 }} />
-                          <Button kind="ghost" onClick={() => { onReceiveRaw(m.id, Number(qtyById[m.id] || 0), supplierById[m.id]); setQtyById((q) => ({ ...q, [m.id]: "" })); setSupplierById((q) => ({ ...q, [m.id]: "" })); }}>Receive</Button>
+                      <td className="material-actions" data-label="Actions" style={{ padding: "10px 10px", borderBottom: `1px solid ${LINE}` }}>
+                        <div className="material-action-bar" style={{ display: "flex", gap: 6 }}>
+                          <Button kind="primary" onClick={() => setReceivingMaterial(m)}>Receive Stock</Button>
+                          <div className="material-secondary-actions">
+                            <Button kind="ghost" onClick={() => setView("incoming")}>Receipts</Button>
+                            <Button kind="ghost" onClick={() => setHistoryMaterial(m)}>History</Button>
+                            <Button kind="ghost" onClick={() => { const amount = Number(window.prompt("Adjustment quantity")); const direction = window.prompt("Type IN to increase or OUT to decrease", "OUT")?.toUpperCase(); const reason = window.prompt("Reason for adjustment"); if (amount > 0 && ["IN", "OUT"].includes(direction) && reason) onAdjustMaterial(m.id, amount, direction, reason); }}>Adjust</Button>
+                            <Button kind="ghost" onClick={() => onEditMaterial(m)}>Edit</Button>
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -2024,8 +2328,8 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
               }
 
               return (
-                <div key={line.id} style={{ marginBottom: 24 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: `2px solid ${NAVY}`, marginBottom: 10 }}>
+                <div key={line.id} className="material-line-section" style={{ marginBottom: 24 }}>
+                  <div className="material-line-heading" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: `2px solid ${NAVY}`, marginBottom: 10 }}>
                     <span style={{ fontSize: 14, fontWeight: 800 }}>{line.name}</span>
                     <span style={{ fontSize: 11, color: SLATE }}>{lineMaterials.length} material{lineMaterials.length === 1 ? "" : "s"}</span>
                   </div>
@@ -2038,11 +2342,11 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
                   {/* Shared materials first */}
                   {sharedMaterials.length > 0 && (
                     <div style={{ marginBottom: 16 }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: SLATE, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                      <div className="material-scope-label" style={{ fontSize: 11, fontWeight: 700, color: SLATE, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
                         <Pill text="Used in all flavours" tone="default" />
                       </div>
-                      <div style={{ border: `1px solid ${LINE}`, borderRadius: 6, overflowX: "auto" }}>
-                        <table style={{ width: "100%", minWidth: 620, borderCollapse: "collapse", fontSize: 13, fontFamily: SANS }}>
+                      <div className="material-table-wrap" style={{ border: `1px solid ${LINE}`, borderRadius: 6 }}>
+                        <table className="material-table" style={{ width: "100%", minWidth: 620, borderCollapse: "collapse", fontSize: 13, fontFamily: SANS }}>
                           <thead>
                             <tr>{["Material", "Stock", "Reorder point", "Status", "Tracking", "Receive stock"].map((c) => (
                               <th key={c} style={{ textAlign: "left", padding: "9px 10px", color: SLATE, fontSize: 10.5, fontWeight: 600, borderBottom: `1px solid ${LINE}`, background: "#FAFBFC" }}>{c}</th>
@@ -2062,12 +2366,12 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
                     if (flavMaterials.length === 0) return null;
                     return (
                       <div key={flav} style={{ marginBottom: 14 }}>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: BLUE_DARK, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                        <div className="material-scope-label" style={{ fontSize: 11, fontWeight: 700, color: BLUE_DARK, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
                           <Pill text={flav} tone="blue" />
                           <span style={{ color: SLATE, fontSize: 10.5, fontWeight: 400 }}>— specific to this flavour only</span>
                         </div>
-                        <div style={{ border: `1px solid ${LINE}`, borderRadius: 6, overflowX: "auto" }}>
-                          <table style={{ width: "100%", minWidth: 620, borderCollapse: "collapse", fontSize: 13, fontFamily: SANS }}>
+                        <div className="material-table-wrap" style={{ border: `1px solid ${LINE}`, borderRadius: 6 }}>
+                          <table className="material-table" style={{ width: "100%", minWidth: 620, borderCollapse: "collapse", fontSize: 13, fontFamily: SANS }}>
                             <thead>
                               <tr>{["Material", "Stock", "Reorder point", "Status", "Tracking", "Receive stock"].map((c) => (
                                 <th key={c} style={{ textAlign: "left", padding: "9px 10px", color: SLATE, fontSize: 10.5, fontWeight: 600, borderBottom: `1px solid ${LINE}`, background: "#FAFBFC" }}>{c}</th>
@@ -2093,15 +2397,13 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
       )}
 
       {view === "products" && (
-        <ProductsCatalog
-          store={store}
-          onEditProduct={onEditProduct}
-          onEditProductLine={onEditProductLine}
-          onRequestAddProduct={onRequestAddProduct}
-        />
+        <ProductMasterPanel store={store} onSaveLine={onSaveProductLine} onSaveProduct={onSaveParentProduct} onSaveSku={onSaveSku} onToggleLine={(id)=>onToggleMaster("line",id)} onToggleProduct={(id)=>onToggleMaster("product",id)} onToggleSku={(id)=>onToggleMaster("sku",id)} ui={{Card,Button,Modal,Field,inputStyle,colors:{SLATE,LINE,RED}}}/>
       )}
 
-      {view === "finished" && (
+      {view === "incoming" && <IncomingStockPanel receipts={store.stockReceipts} warehouses={store.warehouses} materials={store.rawMaterials} onInspect={setInspectingReceipt} onView={setViewingReceipt} onHistory={(r)=>setHistoryMaterial(store.rawMaterials.find(m=>m.id===r.materialId))} ui={{Card,Button,inputStyle,colors:{SLATE,LINE}}}/>} 
+
+      {view === "finished" && <FinishedGoodsPanel store={store} ui={{Card,Button,Modal,inputStyle,colors:{SLATE,LINE}}}/>} 
+      {false && view === "finished" && (
         <Card>
           <div style={{ fontSize: 12, color: SLATE, marginBottom: 14 }}>
             Follows the same journey as the Flow Ledger: produced, then waiting to be packed, then packed and ready, then out the door — grouped per product line.
@@ -2131,6 +2433,10 @@ function Inventory({ store, onReceiveRaw, onApproveReceipt, onRejectReceipt, onR
           })}
         </Card>
       )}
+      {historyMaterial && <StockMovementHistory material={historyMaterial} movements={store.stockMovements.filter((m) => m.itemType === "Material" && m.itemId === historyMaterial.id)} onClose={() => setHistoryMaterial(null)} ui={{ Modal, colors: { SLATE, LINE } }} />}
+      {receivingMaterial&&<ReceiveStockForm material={receivingMaterial} warehouses={store.warehouses} lots={store.materialLots} user={currentUser} onSave={onCreateReceipt} onClose={()=>setReceivingMaterial(null)} setTab={setTab} ui={{Modal,Button,Field,inputStyle,colors:{RED,SLATE}}}/>} 
+      {inspectingReceipt&&<QualityInspectionForm receipt={inspectingReceipt} user={currentUser} onSave={(v)=>onInspectReceipt(inspectingReceipt.id,v)} onClose={()=>setInspectingReceipt(null)} ui={{Modal,Button,Field,inputStyle,colors:{RED}}}/>} 
+      {viewingReceipt&&<ReceiptDetails receipt={store.stockReceipts.find(r=>r.id===viewingReceipt.id)||viewingReceipt} movements={store.stockMovements.filter(m=>m.metadata?.receiptId===viewingReceipt.id)} onClose={()=>setViewingReceipt(null)} onQuarantine={(r,action)=>{const qty=Number(window.prompt(`Quantity to ${action}`));const reason=window.prompt("Reason");if(qty>0&&reason)onResolveQuarantine(r.id,action,qty,reason);}} onRejectDisposition={(r,action)=>{const qty=Number(window.prompt(`Quantity to ${action}`));const reason=window.prompt("Reason");if(qty>0&&reason)onProcessRejected(r.id,action,qty,{reason,date:new Date().toISOString().slice(0,10)});}} ui={{Modal,Button,colors:{SLATE,LINE}}}/>} 
     </div>
   );
 }
@@ -2381,7 +2687,7 @@ function ProductsCatalog({ store, onEditProduct, onEditProductLine, onRequestAdd
               {g.sizes.map((p, i) => {
                 const batchCount = store.batches.filter((b) => b.product_id === p.id).length;
                 return (
-                  <div key={p.id} style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1fr auto", gap: 0, alignItems: "center", borderBottom: i < g.sizes.length - 1 ? `1px solid ${LINE}` : "none", background: "#fff" }}>
+                  <div key={p.id} style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1.4fr 1fr auto", gap: 0, alignItems: "center", borderBottom: i < g.sizes.length - 1 ? `1px solid ${LINE}` : "none", background: "#fff" }}>
 
                     {/* Pack size */}
                     <div style={{ padding: "10px 14px", borderRight: isMobile ? "none" : `1px solid ${LINE}`, borderBottom: isMobile ? `1px solid ${LINE}` : "none" }}>
@@ -2393,9 +2699,15 @@ function ProductsCatalog({ store, onEditProduct, onEditProductLine, onRequestAdd
                     <div style={{ padding: "10px 14px", borderRight: isMobile ? "none" : `1px solid ${LINE}`, borderBottom: isMobile ? `1px solid ${LINE}` : "none" }}>
                       <div style={{ fontSize: 9.5, color: SLATE, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 3 }}>Lot code prefix</div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <EditableCell type="product" id={p.id} field="code" value={p.code} inputWidth={80} />
-                        <span style={{ fontSize: 10, color: SLATE }}>→ batches: {p.code}-001, {p.code}-002…</span>
+                        <EditableCell type="product" id={p.id} field="lotCodePrefix" value={p.lotCodePrefix || p.code || ""} inputWidth={80} />
+                        <span style={{ fontSize: 10, color: SLATE }}>→ batches: {p.lotCodePrefix || p.code}-001, {p.lotCodePrefix || p.code}-002…</span>
                       </div>
+                    </div>
+
+                    {/* Official retail unit barcode */}
+                    <div style={{ padding: "10px 14px", borderRight: isMobile ? "none" : `1px solid ${LINE}`, borderBottom: isMobile ? `1px solid ${LINE}` : "none" }}>
+                      <div style={{ fontSize: 9.5, color: SLATE, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 3 }}>Retail Barcode (EAN-13)</div>
+                      <EditableCell type="product" id={p.id} field="retailBarcode" value={p.retailBarcode || "Not registered"} inputWidth={150} />
                     </div>
 
                     {/* Flavour name (per size, for when they differ) */}
@@ -2509,13 +2821,13 @@ function RecipeEditor({ line, flavour, size, lineMaterials, onSave }) {
 function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onSaveRecipe, onCompleteInspection, onCompleteRework, onRegisterExistingStock }) {
   const isMobile = useIsMobile();
   // 3-level cascade state
-  const allLines = [...store.productLines].sort((a, b) => a.name.localeCompare(b.name));
+  const allLines = store.productLines.filter((l) => l.status === "Active").sort((a, b) => a.name.localeCompare(b.name));
   const [lineId, setLineId] = useState(allLines[0]?.id || "");
   const [flavour, setFlavour] = useState("");
   const [productId, setProductId] = useState("");
 
   // Derived options for each level
-  const lineProducts = store.products.filter((p) => p.line_id === lineId);
+  const lineProducts = store.products.filter((p) => p.line_id === lineId && p.status === "Active" && store.productMasters.find((x) => x.id === p.productId)?.status !== "Inactive");
   const flavoursForLine = [...new Set(lineProducts.map((p) => p.flavour))].sort();
   const sizesForFlavour = lineProducts.filter((p) => p.flavour === flavour).sort((a, b) => a.size.localeCompare(b.size));
 
@@ -2547,10 +2859,22 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
   const [existingBarcode, setExistingBarcode] = useState("");
   const [showExistingScanner, setShowExistingScanner] = useState(false);
   const [batchMode, setBatchMode] = useState("manufacture"); // "manufacture" | "existing"
+  const [finishedGoodsWarehouseId,setFinishedGoodsWarehouseId]=useState(store.warehouses.find(w=>w.status==="ACTIVE")?.id||"");
   const [actualDraft, setActualDraft] = useState({});
   const [inspectDraft, setInspectDraft] = useState({});
   const [labelOpen, setLabelOpen] = useState({}); // batch id → whether its barcode label is shown
   const [reworkDraft, setReworkDraft] = useState({});
+  const [recipeOpen,setRecipeOpen]=useState(false);
+  const [batchSearch,setBatchSearch]=useState("");
+  const [batchStatusFilter,setBatchStatusFilter]=useState("");
+  const [batchLineFilter,setBatchLineFilter]=useState("");
+  const [createSubmitting,setCreateSubmitting]=useState(false);
+  const [processingBatches,setProcessingBatches]=useState({});
+  const [processingInspections,setProcessingInspections]=useState({});
+  const [productionMessage,setProductionMessage]=useState("");
+  const createSubmissionRef=useRef(false);
+  const stageSubmissionRef=useRef(new Set());
+  const inspectionSubmissionRef=useRef(new Set());
   const stageOrder = ["Filled", "Packed", "Sealed"];
   const stageMeaning = {
     Filled: "The product has been weighed and filled — this just happened when the batch was created.",
@@ -2570,49 +2894,74 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
     }
     return { ok: have >= needed, have, unit: material.unit, name: material.name };
   }
+  const recipeAvailability=(recipe?.items||[]).map(it=>{const needed=it.qtyPerUnit*(qty||0);return{...it,needed,av:availabilityFor(it.material_id,needed)};});
+  const batchCounts={total:store.batches.length,inProgress:store.batches.filter(b=>b.stage!=="Sealed").length,awaiting:store.batches.filter(b=>b.stage==="Sealed"&&!b.inspected).length,completed:store.batches.filter(b=>b.inspected).length};
+  const visibleBatches=store.batches.filter(b=>{const p=store.products.find(x=>x.id===b.product_id),line=store.productLines.find(x=>x.id===p?.line_id),text=[b.code,p?.productName,p?.flavour,p?.skuCode].join(" ").toLowerCase(),label=b.inspected?"Approved":b.stage==="Sealed"?"Awaiting Inspection":b.stage;return text.includes(batchSearch.toLowerCase())&&(!batchStatusFilter||label===batchStatusFilter)&&(!batchLineFilter||line?.id===batchLineFilter);});
+
+  function submitBatchCreation() {
+    if (createSubmissionRef.current) { setProductionMessage("This batch submission is already being processed."); return; }
+    createSubmissionRef.current=true;setCreateSubmitting(true);setProductionMessage("");
+    const result=onCreateBatch(productId,qty,deadline);
+    if(result?.error){setProductionMessage(result.error);createSubmissionRef.current=false;setCreateSubmitting(false);return;}
+    setDeadline("");
+    window.setTimeout(()=>{createSubmissionRef.current=false;setCreateSubmitting(false);},300);
+  }
+
+  function submitStageAction(batch) {
+    if(stageSubmissionRef.current.has(batch.id)){setProductionMessage("This stage action is already being processed.");return;}
+    stageSubmissionRef.current.add(batch.id);setProcessingBatches(x=>({...x,[batch.id]:true}));setProductionMessage("");
+    const result=onAdvanceBatch(batch.id,batch.stage);
+    if(result?.error)setProductionMessage(result.error);
+    window.setTimeout(()=>{stageSubmissionRef.current.delete(batch.id);setProcessingBatches(x=>({...x,[batch.id]:false}));},300);
+  }
+
+  function submitInspection(batch,lossItems,reworkItems) {
+    if(inspectionSubmissionRef.current.has(batch.id)){setProductionMessage("This inspection is already being processed.");return;}
+    inspectionSubmissionRef.current.add(batch.id);setProcessingInspections(x=>({...x,[batch.id]:true}));setProductionMessage("");
+    const result=onCompleteInspection(batch.id,lossItems,reworkItems,finishedGoodsWarehouseId);
+    if(result?.error)setProductionMessage(result.error);
+    window.setTimeout(()=>{inspectionSubmissionRef.current.delete(batch.id);setProcessingInspections(x=>({...x,[batch.id]:false}));},300);
+  }
 
   return (
-    <div>
-      <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 4 }}>Production</div>
-      <div style={{ fontSize: 13, color: SLATE, marginBottom: 16 }}>Every batch moves through 3 real stages — you always know exactly where it is and what happens next.</div>
-      <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "380px 1fr", gap: 20 }}>
-        <Card>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 13, gap: 10, flexWrap: "wrap" }}>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>{batchMode === "manufacture" ? "New manufacturing batch" : "Register existing stock"}</div>
-            <div style={{ display: "flex", border: `1px solid ${LINE}`, borderRadius: 6, overflow: "hidden" }}>
+    <div className="production-page module-page">
+      <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800, marginBottom: 4 }}>Production</div>
+      <div className="module-page-description" style={{ fontSize: 13, color: SLATE, marginBottom: 4 }}>Create, monitor, inspect, and complete manufacturing batches.</div>
+      <div className="module-page-helper" style={{fontSize:11.5,color:SLATE,marginBottom:20}}>Track every batch from material issue to finished-goods approval.</div>
+      <div className="production-layout" style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(420px, 42%) minmax(0, 58%)", gap: 20, maxWidth:1440, margin:"0 auto" }}>
+        <Card className="production-form-card">
+          <div className="production-mode-tabs" role="tablist" aria-label="Production mode" style={{ display: "grid",gridTemplateColumns:"1fr 1fr", border: `1px solid ${LINE}`, borderRadius: 8, overflow: "hidden",marginBottom:10 }}>
               <button
                 onClick={() => setBatchMode("manufacture")}
-                style={{ padding: "5px 10px", fontSize: 11, fontWeight: 600, fontFamily: SANS, border: "none", cursor: "pointer", background: batchMode === "manufacture" ? BLUE : "#fff", color: batchMode === "manufacture" ? "#fff" : SLATE }}
+                role="tab" aria-selected={batchMode === "manufacture"} style={{ padding: "10px 12px", fontSize: 12, fontWeight: 700, fontFamily: SANS, border: "none", cursor: "pointer", background: batchMode === "manufacture" ? BLUE : "#fff", color: batchMode === "manufacture" ? "#fff" : SLATE }}
               >
-                Manufacture new
+                Manufacture New
               </button>
               <button
                 onClick={() => setBatchMode("existing")}
-                style={{ padding: "5px 10px", fontSize: 11, fontWeight: 600, fontFamily: SANS, border: "none", cursor: "pointer", background: batchMode === "existing" ? BLUE : "#fff", color: batchMode === "existing" ? "#fff" : SLATE, borderLeft: `1px solid ${LINE}` }}
+                role="tab" aria-selected={batchMode === "existing"} style={{ padding: "10px 12px", fontSize: 12, fontWeight: 700, fontFamily: SANS, border: "none", cursor: "pointer", background: batchMode === "existing" ? BLUE : "#fff", color: batchMode === "existing" ? "#fff" : SLATE, borderLeft: `1px solid ${LINE}` }}
               >
                 Register existing stock
               </button>
-            </div>
           </div>
+          <div style={{fontSize:11.5,color:SLATE,marginBottom:18}}>{batchMode==="manufacture"?"Create a production batch using the configured recipe and available materials.":"Record finished stock produced before TraceNut or outside the system."}</div>
           {batchMode === "existing" && (
             <div style={{ fontSize: 11.5, color: SLATE, marginBottom: 14, background: "#EFF3FE", padding: "8px 10px", borderRadius: 5, border: `1px solid ${BLUE}22`, lineHeight: 1.5 }}>
-              For stock you already had before using TraceNut, or made outside this app. This creates a batch ready to pack — but skips raw-material deduction entirely (nothing was consumed through this system) and marks it clearly as pre-existing in Accountability.
+              Scan the barcode if the existing stock already has one. Otherwise, select the product manually.
             </div>
           )}
 
           {batchMode === "existing" && (
             <div style={{ marginBottom: 16, paddingBottom: 16, borderBottom: `1px solid ${LINE}` }}>
-              <div style={{ fontSize: 11.5, color: SLATE, marginBottom: 8, fontWeight: 600 }}>
-                If the box already has a barcode on it, scan it first — TraceNut will remember it, so scanning the same old box later (e.g. at Orders → Pack a carton) still works, even before it gets a new label.
-              </div>
-              <Button
+              <div style={{fontSize:10.5,fontWeight:800,color:SLATE,letterSpacing:.6,marginBottom:8}}>STOCK LOCATION</div>
+              <Field label="Finished Goods Warehouse"><select value={finishedGoodsWarehouseId} onChange={e=>setFinishedGoodsWarehouseId(e.target.value)} style={inputStyle}><option value="">Select active warehouse…</option>{store.warehouses.filter(w=>w.status==="ACTIVE").map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></Field><Button
                 kind="primary"
                 onClick={() => setShowExistingScanner(true)}
                 style={{ width: "100%", marginBottom: 10, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}
               >
-                📷 Scan old barcode
+                Scan Existing Barcode
               </Button>
-              <Field label="Or type it in — 13-digit barcode number (optional)">
+              <Field label="Manual Barcode Entry">
                 <input
                   value={existingBarcode}
                   onChange={(e) => setExistingBarcode(e.target.value.replace(/\D/g, "").slice(0, 13))}
@@ -2621,6 +2970,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                   style={{ ...inputStyle, fontFamily: "monospace", fontSize: 14, letterSpacing: 0.5 }}
                 />
               </Field>
+              <div style={{fontSize:10.5,color:SLATE,marginTop:-6}}>Barcode is optional.</div>
               {existingBarcode && (
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#E9F7EF", border: `1px solid ${GREEN}44`, borderRadius: 7, padding: "8px 12px", marginTop: 8 }}>
                   <div>
@@ -2638,6 +2988,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
             </div>
           )}
 
+          <div style={{fontSize:10.5,fontWeight:800,color:SLATE,letterSpacing:.6,margin:"16px 0 10px"}}>PRODUCT</div>
           {/* Level 1 — Product line */}
           <Field label="Product line">
             <select
@@ -2653,7 +3004,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
           </Field>
 
           {/* Level 2 — Flavour */}
-          <Field label="Flavour">
+          <Field label="Product">
             {flavoursForLine.length === 0 ? (
               <div style={{ ...inputStyle, color: SLATE, background: PAPER }}>
                 No flavours yet — add one via "+ Create → Product"
@@ -2672,7 +3023,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
           </Field>
 
           {/* Level 3 — Pack size */}
-          <Field label="Pack size / weight">
+          <Field label="SKU / Pack Size">
             {sizesForFlavour.length === 0 ? (
               <div style={{ ...inputStyle, color: SLATE, background: PAPER }}>
                 No sizes yet for this flavour
@@ -2692,21 +3043,18 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
 
           {/* Summary banner — shows exactly what's selected */}
           {selectedProduct && (
-            <div style={{ background: NAVY, borderRadius: 7, padding: "10px 14px", marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="selected-sku-card" style={{ background: "#F8FAFC",border:`1px solid ${LINE}`, borderRadius: 7, padding: "10px 14px", marginBottom: 14 }}>
               <div>
-                <div style={{ fontSize: 11, color: "#8b98ae", marginBottom: 2, textTransform: "uppercase", letterSpacing: 0.5 }}>Selected</div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff" }}>
-                  {selectedLine?.name} · {selectedProduct.flavour} · {selectedProduct.size}
+                <div style={{ fontSize: 10, color: SLATE, marginBottom: 3, textTransform: "uppercase", letterSpacing: 0.5 }}>Selected SKU</div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: INK }}>
+                  {selectedLine?.name} / {selectedProduct.productName||selectedProduct.flavour} / {selectedProduct.size}
                 </div>
-              </div>
-              <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 10, color: "#8b98ae" }}>Lot code prefix</div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: BLUE }}>{selectedProduct.code}</div>
+                <div style={{fontSize:11,color:SLATE,marginTop:5}}>SKU: <b>{selectedProduct.skuCode}</b> · Lot Prefix: <b>{selectedProduct.lotCodePrefix||selectedProduct.code}</b> · Barcode: <b>{selectedProduct.retailBarcode||"Not registered"}</b></div>
               </div>
             </div>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div className="form-section-label" style={{fontSize:10.5,fontWeight:800,color:SLATE,letterSpacing:.6,margin:"16px 0 10px"}}>{batchMode==="manufacture"?"PRODUCTION PLAN":"QUANTITY"}</div><div className="production-plan-grid" style={{ display: "grid", gridTemplateColumns: isMobile?"1fr":"1fr 1fr", gap: 12 }}>
             <Field label={batchMode === "manufacture" ? "Planned quantity" : "Quantity on hand"}>
               <input
                 type="number"
@@ -2725,22 +3073,19 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
               </Field>
             )}
           </div>
+          <div style={{display:"grid",gridTemplateColumns:isMobile?"1fr":"1fr 1fr",gap:12,fontSize:10.5,color:SLATE,marginTop:-7,marginBottom:10}}><span>{batchMode==="manufacture"?"Number of finished units expected from this batch.":"Current physical units being registered."}</span><span>{batchMode==="manufacture"?"Target date for completing production.":"Optional context for this stock record."}</span></div>
 
           {batchMode === "manufacture" ? (
             <>
               <div style={{ marginTop: 4, marginBottom: 16 }}>
-                <div style={{ fontSize: 11, color: SLATE, marginBottom: 8, fontWeight: 600 }}>
-                  Recipe for <span style={{ color: INK }}>{selectedLine?.name} · {selectedProduct?.flavour} · {selectedProduct?.size}</span> — materials deducted per stage as work actually happens
-                </div>
-                <div style={{ fontSize: 11, color: SLATE, marginBottom: 8, background: "#EFF3FE", padding: "6px 10px", borderRadius: 5, border: `1px solid ${BLUE}22` }}>
-                  📌 These numbers update live — "in stock" reflects current inventory after any batches already created. Only materials in this recipe are deducted when you create a {selectedProduct?.size} batch.
-                </div>
+                <div style={{ fontSize: 11, color: SLATE, marginBottom: 8, background: "#EFF3FE", padding: "8px 10px", borderRadius: 5, border: `1px solid ${BLUE}22` }}>Material availability is calculated from current approved inventory. Stock is deducted according to each recipe stage.</div>
+                <details open={recipeOpen} onToggle={e=>setRecipeOpen(e.currentTarget.open)} style={{border:`1px solid ${LINE}`,borderRadius:7,overflow:"hidden"}}><summary style={{padding:"10px 12px",cursor:"pointer",fontSize:12,fontWeight:700,background:"#FAFBFC"}}>Recipe &amp; Material Availability <span style={{fontWeight:400,color:SLATE}}>· {recipe?"Recipe configured":"Recipe missing"} · {recipeAvailability.length} required · {recipeAvailability.filter(x=>x.av.ok).length} available · {recipeAvailability.filter(x=>!x.av.ok).length} shortages</span></summary><div style={{padding:8}}>
                 {recipe ? (
                   <div style={{ border: `1px solid ${LINE}`, borderRadius: 6, overflow: "hidden" }}>
                     {["Filled", "Packed", "Sealed"].map((stage) => {
                       const stageItems = (recipe?.items || []).filter((it) => it.stage === stage);
                       if (stageItems.length === 0) return null;
-                      const stageLabel = stage === "Filled" ? "Filled — deducted now, at batch creation" : stage === "Packed" ? "Packed — deducted when you click 'Mark as Packed'" : "Sealed — deducted when you click 'Mark as Sealed'";
+                      const stageLabel = stage === "Filled" ? "Consumed at Batch Creation" : stage === "Packed" ? "Consumed at Packing" : "Consumed at Sealing";
                       return (
                         <div key={stage}>
                           <div style={{ padding: "6px 12px", background: stage === "Filled" ? "#F0F4FF" : stage === "Packed" ? "#FDF8F0" : "#F0FAF4", fontSize: 10.5, fontWeight: 700, color: stage === "Filled" ? BLUE_DARK : stage === "Packed" ? AMBER : GREEN, letterSpacing: 0.4 }}>
@@ -2759,7 +3104,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                                     {" · "}After: <b style={{ color: av.ok ? INK : RED }}>{fmtQty(av.unit, av.have - needed)} {av.unit}</b>
                                   </div>
                                 </div>
-                                <Pill text={av.ok ? "In stock" : "Not available"} tone={av.ok ? "good" : "bad"} />
+                                <Pill text={av.ok ? (av.have-needed < needed*.25 ? "Low Stock":"Available") : "Insufficient"} tone={av.ok ? "good" : "bad"} />
                               </div>
                             );
                           })}
@@ -2776,10 +3121,11 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                     lineMaterials={store.rawMaterials.filter((m) => m.line_id === selectedProduct?.line_id)}
                     onSave={(recipeItems) => onSaveRecipe(selectedProduct.line_id, selectedProduct.size, selectedProduct.flavour, recipeItems)}
                   />
-                )}
+                )}</div></details>
               </div>
 
-              <Button kind="primary" disabled={!recipe} onClick={() => { onCreateBatch(productId, qty, deadline); setDeadline(""); }}>Create batch</Button>
+              <div style={{fontSize:11.5,fontWeight:700,color:recipe?GREEN:RED,marginBottom:7}}>{recipe?"Ready to create":"Cannot create batch — Recipe missing"}</div><Button kind="primary" style={{width:"100%"}} disabled={!recipe||createSubmitting} onClick={submitBatchCreation}>{createSubmitting?"Creating Batch...":"Create Batch"}</Button>
+              {productionMessage&&<div role="status" style={{fontSize:11.5,color:AMBER,marginTop:8}}>{productionMessage}</div>}
               <div style={{ fontSize: 11, color: SLATE, marginTop: 10 }}>
                 {recipe
                   ? "Creating deducts Filled-stage materials instantly. Packed-stage and Sealed-stage materials deduct automatically when you advance the batch to that stage."
@@ -2790,9 +3136,9 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
             <>
               <Button
                 kind="primary"
-                disabled={!productId || !existingQty || existingQty <= 0}
+                disabled={!productId || !existingQty || existingQty <= 0 || !finishedGoodsWarehouseId}
                 onClick={() => {
-                  onRegisterExistingStock(productId, existingQty, existingNote, existingBarcode || null);
+                  onRegisterExistingStock(productId, existingQty, existingNote, existingBarcode || null, finishedGoodsWarehouseId);
                   setExistingNote("");
                   setExistingBarcode("");
                 }}
@@ -2800,22 +3146,24 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                 Register stock
               </Button>
               <div style={{ fontSize: 11, color: SLATE, marginTop: 10 }}>
-                This registers straight to Sealed &amp; inspected — ready to pack into cartons right away. No raw materials are deducted, and no recipe is required.
+                This stock will be registered as approved and available for packing. Raw materials will not be deducted.
               </div>
             </>
           )}
         </Card>
 
-        <Card>
-          <div style={{ fontWeight: 700, marginBottom: 13, fontSize: 14 }}>Batches ({store.batches.length})</div>
-          {store.batches.length === 0 && <div style={{ color: SLATE, fontSize: 13 }}>No batches yet — create one on the left to see it here.</div>}
-          {store.batches.map((b) => {
+        <Card className="production-batches-card">
+          <div style={{ fontWeight: 800, marginBottom: 10, fontSize: 16 }}>Production Batches</div><div className="batch-summary-chips" style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>{[["Total",batchCounts.total],["In Progress",batchCounts.inProgress],["Awaiting Inspection",batchCounts.awaiting],["Completed",batchCounts.completed]].map(([label,value])=><span key={label} style={{padding:"5px 8px",border:`1px solid ${LINE}`,borderRadius:99,fontSize:10.5}}><small>{label}</small><b>{value}</b></span>)}</div>
+          <div className="inspection-warehouse-card" style={{padding:10,background:"#F8FAFC",border:`1px solid ${LINE}`,borderRadius:7,marginBottom:12}}><Field label="Inspection Warehouse"><select value={finishedGoodsWarehouseId} onChange={e=>setFinishedGoodsWarehouseId(e.target.value)} style={inputStyle}><option value="">Select active warehouse…</option>{store.warehouses.filter(w=>w.status==="ACTIVE").map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></Field><div style={{fontSize:10.5,color:SLATE}}>Select the warehouse where approved finished goods will be recorded.</div></div>
+          {store.batches.length>0&&<div style={{display:"grid",gridTemplateColumns:isMobile?"1fr":"2fr 1fr 1fr",gap:8,marginBottom:12}}><input value={batchSearch} onChange={e=>setBatchSearch(e.target.value)} placeholder="Search batch code, product, SKU" aria-label="Search production batches" style={inputStyle}/><select value={batchStatusFilter} onChange={e=>setBatchStatusFilter(e.target.value)} aria-label="Filter batches by status" style={inputStyle}><option value="">All statuses</option>{["Filled","Packed","Awaiting Inspection","Approved"].map(x=><option key={x}>{x}</option>)}</select><select value={batchLineFilter} onChange={e=>setBatchLineFilter(e.target.value)} aria-label="Filter batches by product line" style={inputStyle}><option value="">All product lines</option>{store.productLines.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></div>}
+          {store.batches.length === 0 && <div className="production-empty-state" style={{ color: SLATE, textAlign:"center",padding:"42px 18px" }}><div className="empty-state-icon" aria-hidden="true">◇</div><div style={{fontSize:15,fontWeight:800,color:INK,marginBottom:7}}>No production batches yet</div><div style={{fontSize:12,lineHeight:1.6}}>Create a manufacturing batch to begin tracking materials, production stages, inspection, and finished goods.</div></div>}
+          {visibleBatches.map((b) => {
             const product = store.products.find((p) => p.id === b.product_id);
             const line = store.productLines.find((l) => l.id === product?.line_id);
             const currentIndex = stageOrder.indexOf(b.stage);
             const nextStage = stageOrder[currentIndex + 1];
             return (
-              <div key={b.id} style={{ padding: "14px 0", borderBottom: `1px solid ${LINE}` }}>
+              <div key={b.id} style={{ padding: 14, border: `1px solid ${LINE}`,borderRadius:8,marginBottom:10,background:"#fff" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -2947,7 +3295,7 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                 })()}
 
                 {nextStage ? (
-                  <Button kind="primary" onClick={() => onAdvanceBatch(b.id)}>Mark as "{nextStage}" →</Button>
+                  <Button kind="primary" disabled={!!processingBatches[b.id]} onClick={() => submitStageAction(b)}>{processingBatches[b.id]?"Processing...":`Mark as "${nextStage}" →`}</Button>
                 ) : !b.inspected ? (
                   <Pill text="Sealed — awaiting finished-goods inspection below" tone="warn" />
                 ) : b.remaining > 0 ? (
@@ -3106,14 +3454,14 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
                           </div>
                           <Button
                             kind="primary"
-                            disabled={!canComplete}
-                            onClick={() => onCompleteInspection(
-                              b.id,
+                            disabled={!canComplete||!!processingInspections[b.id]}
+                            onClick={() => submitInspection(
+                              b,
                               lossQty  > 0 ? [{ qty: lossQty,  reason: lossReasons.filter((r) => r.trim()).join("; ") || "no reason given" }] : [],
                               reworkQty > 0 ? [{ qty: reworkQty, reason: reworkReasons.filter((r) => r.trim()).join("; ") || "no reason given" }] : []
                             )}
                           >
-                            Complete inspection →
+                            {processingInspections[b.id]?"Processing Inspection...":"Complete inspection →"}
                           </Button>
                         </div>
                       </div>
@@ -3271,8 +3619,9 @@ function Production({ store, onCreateBatch, onAdvanceBatch, onConfirmActual, onS
 /* ============================================================
    ORDERS
    ============================================================ */
-function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, onReturn, setTab }) {
+function Orders({ store, onPackCarton, onSealCarton, onReserve, onCancelReserve, onDispatch, onReturn, onAdvanceStatus, onLabelPrinted, setTab }) {
   const isMobile = useIsMobile();
+  const [ordersTab,setOrdersTab]=useState("create");
   const [packMode, setPackMode] = useState("scan"); // "scan" | "dropdown"
   const [batchId, setBatchId] = useState("");
   const [packQty, setPackQty] = useState(10);
@@ -3290,6 +3639,43 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
   const [phonePicker, setPhonePicker] = useState({}); // { category, destinationId, locationId }
   const [showDispatchScanner, setShowDispatchScanner] = useState(false);
   const [dispatchScanError, setDispatchScanError] = useState("");
+  const [viewingCarton, setViewingCarton] = useState(null);
+  const [cartonSearch, setCartonSearch] = useState("");
+  const [cartonWarehouseFilter, setCartonWarehouseFilter] = useState("");
+  const [cartonStatusFilter, setCartonStatusFilter] = useState("");
+  const [cartonDestinationFilter, setCartonDestinationFilter] = useState("");
+  const [cartonSort, setCartonSort] = useState("newest");
+  const [dispatchDetailsByCarton, setDispatchDetailsByCarton] = useState({});
+  const orderDestinations = normalizeDestinations(store.destinations);
+  const searchedCartons = store.cartons.filter((raw) => {
+    const c = normalizeCarton(raw, store); const destination = orderDestinations.find((d) => d.id === c.reserved_destination_id); const warehouse = store.warehouses.find((w) => w.id === c.warehouse_id);
+    return [c.code, c.status, destination?.name, c.destinationNameSnapshot, warehouse?.name, c.warehouseNameSnapshot, c.trackingNumber, ...c.lines.flatMap((l) => [l.productNameSnapshot, l.flavourSnapshot, l.sizeSnapshot, l.batchCodeSnapshot])].join(" ").toLowerCase().includes(cartonSearch.trim().toLowerCase());
+  });
+  const visibleCartons=searchedCartons.filter(raw=>{
+    const c=normalizeCarton(raw,store),status=c.status;
+    if(ordersTab==="packed"&&!['Packed','Reserved'].includes(status))return false;
+    if(ordersTab==="dispatch"&&status!=="Reserved")return false;
+    if(ordersTab==="history"&&!['Packed','Reserved','Dispatched','In Transit','Delivered','Returned','Cancelled'].includes(status))return false;
+    if(cartonWarehouseFilter&&c.warehouse_id!==cartonWarehouseFilter)return false;
+    if(cartonStatusFilter&&status!==cartonStatusFilter)return false;
+    if(cartonDestinationFilter&&c.reserved_destination_id!==cartonDestinationFilter)return false;
+    return ordersTab!=="create";
+  }).sort((a,b)=>{
+    const left=new Date(normalizeCarton(a,store).packedAt||a.createdAt||0).getTime(),right=new Date(normalizeCarton(b,store).packedAt||b.createdAt||0).getTime();
+    return cartonSort==="oldest"?left-right:right-left;
+  });
+  const normalizedCartons=store.cartons.map(c=>normalizeCarton(c,store));
+  const todayKey=new Date().toISOString().slice(0,10);
+  const orderSummary={
+    packed:normalizedCartons.filter(c=>c.status==="Packed").length,
+    reserved:normalizedCartons.filter(c=>c.status==="Reserved").length,
+    units:visibleCartons.reduce((sum,c)=>sum+normalizeCarton(c,store).totalUnits,0),
+    warehouses:new Set(visibleCartons.map(c=>normalizeCarton(c,store).warehouse_id).filter(Boolean)).size,
+    awaiting:normalizedCartons.filter(c=>c.status==="Reserved").length,
+    plannedToday:normalizedCartons.filter(c=>c.status==="Reserved"&&String(c.plannedDispatchDate||"").slice(0,10)===todayKey).length,
+    dispatchedToday:normalizedCartons.filter(c=>['Dispatched','In Transit','Delivered'].includes(c.status)&&String(c.dispatchedAt||"").slice(0,10)===todayKey).length,
+    overdue:normalizedCartons.filter(c=>c.status==="Reserved"&&c.plannedDispatchDate&&String(c.plannedDispatchDate).slice(0,10)<todayKey).length
+  };
 
   /* Only sealed AND inspected batches can be packed; oldest lots first (FIFO). */
   const packableBatches = store.batches
@@ -3355,7 +3741,12 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
       setDispatchScanError(`No carton found for code "${value}".`);
       return;
     }
-    if (match.status !== "Sealed" && match.status !== "Reserved") {
+    if (trimmed.toUpperCase().startsWith("CTN-")) {
+      setDispatchScanError("");
+      setViewingCarton(normalizeCarton(match, store));
+      return;
+    }
+    if (!["Sealed", "Packed", "Reserved"].includes(match.status)) {
       setDispatchScanError(`Box ${match.code} is already ${match.status.toLowerCase()} — nothing to do.`);
       return;
     }
@@ -3364,10 +3755,20 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
   }
 
   return (
-    <div>
-      <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 16 }}>Orders</div>
-      <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "320px 1fr", gap: 20, marginBottom: 20 }}>
-        <Card>
+    <div className="orders-page module-page">
+      <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800, marginBottom: 4 }}>Orders</div><div className="module-page-description" style={{fontSize:13,color:SLATE}}>Pack finished goods into cartons, reserve them for destinations, and track every dispatch.</div><div className="module-page-helper" style={{fontSize:11.5,color:SLATE,marginTop:3,marginBottom:16}}>Each carton remains traceable by SKU, production batch, warehouse, and destination.</div>
+      <div className="orders-workflow-tabs" role="tablist" aria-label="Orders workflow" style={{display:"flex",gap:4,borderBottom:`1px solid ${LINE}`,marginBottom:18,overflowX:"auto"}}>{[["create","Create Carton"],["packed","Packed Cartons"],["dispatch","Dispatch"],["history","Carton History"]].map(([key,label])=><button className={ordersTab===key?"is-active":""} key={key} role="tab" aria-selected={ordersTab===key} onClick={()=>setOrdersTab(key)} style={{border:0,borderBottom:ordersTab===key?`3px solid ${BLUE}`:"3px solid transparent",background:"none",padding:"9px 14px",fontFamily:SANS,fontSize:12,fontWeight:ordersTab===key?800:600,color:ordersTab===key?BLUE:SLATE,whiteSpace:"nowrap",cursor:"pointer"}}>{label}</button>)}</div>
+      {ordersTab==="create"&&!(store.finishedGoodsRecords||[]).some(r=>r.status==="Available for Packing"&&Number(r.quantity)>0)&&<div style={{padding:"10px 12px",marginBottom:12,border:`1px solid ${LINE}`,borderRadius:7,color:SLATE,fontSize:12}}>No finished goods are available for packing.</div>}
+      {ordersTab==="create"&&<CartonPackingPanel
+        store={store}
+        onSeal={onSealCarton}
+        setTab={setTab}
+        onViewCarton={(code)=>setViewingCarton(store.cartons.find(c=>c.code===code))}
+        onPrintLabel={(code)=>{const c=store.cartons.find(x=>x.code===code);if(c){setLabelOpen(o=>({...o,[c.id]:true}));setOrdersTab("packed");}}}
+        ui={{ Card, Button, Field, inputStyle, BarcodeScannerModal, isValidEan13, colors: { BLUE, GREEN, AMBER, RED, SLATE, LINE } }}
+      />}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 20, marginTop: 20, marginBottom: 20 }}>
+        <Card style={{ display: "none" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 13 }}>
             <div style={{ fontWeight: 700, fontSize: 14 }}>Pack a carton</div>
             <div style={{ display: "flex", border: `1px solid ${LINE}`, borderRadius: 6, overflow: "hidden" }}>
@@ -3499,9 +3900,17 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
         </Card>
 
 
-        <Card>
+        {ordersTab!=="create"&&<Card>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(135px,1fr))",gap:10,marginBottom:16}}>
+            {(ordersTab==="dispatch"
+              ? [["Awaiting Dispatch",orderSummary.awaiting],["Planned Today",orderSummary.plannedToday],["Dispatched Today",orderSummary.dispatchedToday],["Overdue",orderSummary.overdue]]
+              : ordersTab==="packed"
+                ? [["Packed Cartons",orderSummary.packed],["Reserved Cartons",orderSummary.reserved],["Total Units",orderSummary.units],["Warehouses Used",orderSummary.warehouses]]
+                : [["Carton Records",visibleCartons.length],["Total Units",orderSummary.units],["Warehouses Used",orderSummary.warehouses],["Destinations",new Set(visibleCartons.map(c=>normalizeCarton(c,store).reserved_destination_id).filter(Boolean)).size]]
+            ).map(([label,value])=><div key={label} style={{padding:"12px 14px",background:PAPER,border:`1px solid ${LINE}`,borderRadius:7}}><div style={{fontSize:10.5,color:SLATE,fontWeight:700}}>{label}</div><div style={{fontSize:20,fontWeight:800,marginTop:3}}>{value}</div></div>)}
+          </div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 13, gap: 10, flexWrap: "wrap" }}>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>Cartons ({store.cartons.length})</div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>{ordersTab==="packed"?"Packed Cartons":ordersTab==="dispatch"?"Awaiting Dispatch":"Carton History"} ({visibleCartons.length})</div>
             <Button
               kind="primary"
               onClick={() => { setDispatchScanError(""); setShowDispatchScanner(true); }}
@@ -3510,38 +3919,53 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
               📷 Scan carton
             </Button>
           </div>
+          {ordersTab==="dispatch"&&<div style={{fontSize:11.5,color:SLATE,marginBottom:10}}>Scan or enter an internal <b>CTN-</b> carton code. Retail EAN-13 product barcodes are used only while packing.</div>}
+          <div style={{display:"grid",gridTemplateColumns:"minmax(220px,2fr) repeat(4,minmax(130px,1fr))",gap:8,marginBottom:12,overflowX:"auto"}}>
+            <input value={cartonSearch} onChange={(e) => setCartonSearch(e.target.value)} placeholder={ordersTab==="dispatch"?"Enter carton code or search reserved cartons":"Search carton, destination, warehouse, product, SKU, batch, or tracking"} style={inputStyle} />
+            <select value={cartonWarehouseFilter} onChange={e=>setCartonWarehouseFilter(e.target.value)} style={inputStyle}><option value="">All warehouses</option>{store.warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+            <select value={cartonStatusFilter} onChange={e=>setCartonStatusFilter(e.target.value)} style={inputStyle}><option value="">All statuses</option>{(ordersTab==="packed"?["Packed","Reserved"]:ordersTab==="dispatch"?["Reserved"]:["Packed","Reserved","Dispatched","In Transit","Delivered","Returned","Cancelled"]).map(s=><option key={s}>{s}</option>)}</select>
+            {ordersTab==="history"&&<select value={cartonDestinationFilter} onChange={e=>setCartonDestinationFilter(e.target.value)} style={inputStyle}><option value="">All destinations</option>{orderDestinations.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select>}
+            <select value={cartonSort} onChange={e=>setCartonSort(e.target.value)} style={inputStyle}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+          </div>
           {dispatchScanError && (
             <div style={{ fontSize: 11.5, color: RED, background: "#FAE6E3", border: `1px solid ${RED}44`, borderRadius: 6, padding: "8px 10px", marginBottom: 12 }}>
               {dispatchScanError}
             </div>
           )}
-          {store.cartons.length === 0 && <div style={{ color: SLATE, fontSize: 13 }}>No cartons yet.</div>}
-          {store.cartons.map((c) => {
+          {visibleCartons.length === 0 && <div style={{ color: SLATE, fontSize: 13,padding:"28px 8px",textAlign:"center" }}>{ordersTab==="packed"?"No packed cartons yet.":ordersTab==="dispatch"?"No cartons are currently awaiting dispatch.":"No carton history yet."}</div>}
+          {visibleCartons.map((c) => {
+            c = normalizeCarton(c, store);
             const batch = store.batches.find((b) => b.id === c.batch_id);
             const product = store.products.find((p) => p.id === batch?.product_id);
             const line = store.productLines.find((l) => l.id === product?.line_id);
             const warehouse = store.warehouses.find((w) => w.id === c.warehouse_id);
-            const reservedDest = store.destinations.find((d) => d.id === c.reserved_destination_id);
+            const reservedDest = orderDestinations.find((d) => d.id === c.reserved_destination_id);
             const reservedLoc = reservedDest?.locations.find((l) => l.id === c.reserved_location_id);
-            const statusTone = c.status === "Sealed" ? "good" : c.status === "Reserved" ? "warn" : "blue";
+            const dispatchRecord = store.dispatches.find((d) => d.carton_id === c.id);
+            const historicalDestinationName = dispatchRecord?.destination_name_snapshot || reservedDest?.name;
+            const historicalLocationLabel = dispatchRecord?.location_label_snapshot || reservedLoc?.label;
+            const statusTone = c.status === "Packed" ? "good" : c.status === "Reserved" ? "warn" : "blue";
 
             const picker = pickerByCarton[c.id] || {};
-            const destsInCategory = store.destinations.filter((d) => d.category === picker.category);
-            const selectedDest = store.destinations.find((d) => d.id === picker.destinationId);
+            const destsInCategory = orderDestinations.filter((d) => d.category === picker.category && d.status === "Active");
+            const selectedDest = orderDestinations.find((d) => d.id === picker.destinationId && d.status === "Active");
+            const dispatchDraft = dispatchDetailsByCarton[c.id] || {};
+            const updateDispatchDraft = (field, value) => setDispatchDetailsByCarton((all) => ({ ...all, [c.id]: { ...dispatchDraft, [field]: value } }));
 
             return (
               <div key={c.id} style={{ padding: "11px 0", borderBottom: `1px solid ${LINE}` }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>{product?.flavour} · {product?.size} <span style={{ color: SLATE, fontWeight: 400 }}>— {c.code}</span></div>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>{c.lines.length === 1 ? `${c.lines[0].flavourSnapshot} · ${c.lines[0].sizeSnapshot}` : `${c.totalSkuCount} SKUs`} <span style={{ color: SLATE, fontWeight: 400 }}>— {c.code}</span></div>
                     <div style={{ fontSize: 12, color: SLATE }}>
-                      {c.qty} packets · from lot {batch?.code}
+                      {c.totalUnits} units · {new Set(c.lines.map((l) => l.productionBatchId)).size} batch(es)
                       {warehouse && <> · at {warehouse.name}</>}
                       {" · "}
                       <button onClick={() => setLabelOpen((o) => ({ ...o, [c.id]: !o[c.id] }))} style={{ border: "none", background: "none", color: BLUE, fontSize: 11.5, cursor: "pointer", padding: 0, fontFamily: SANS }}>
-                        {labelOpen[c.id] ? "hide label" : "🏷 view label"}
+                        {labelOpen[c.id] ? "hide label" : "Print Carton Label"}
                       </button>
-                      {(c.status === "Sealed" || c.status === "Reserved") && (
+                      {" · "}<button onClick={() => setViewingCarton(c)} style={{ border: "none", background: "none", color: BLUE, fontSize: 11.5, cursor: "pointer", padding: 0, fontFamily: SANS }}>View details</button>
+                      {(c.status === "Packed" || c.status === "Reserved") && (
                         <>
                           {" · "}
                           <button onClick={() => openPhoneScan(c.id)} style={{ border: "none", background: "none", color: BLUE, fontSize: 11.5, cursor: "pointer", padding: 0, fontFamily: SANS }}>
@@ -3557,16 +3981,17 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                 {labelOpen[c.id] && (
                   <div style={{ marginTop: 8, border: `1.5px solid ${INK}`, borderRadius: 6, padding: "14px", maxWidth: 320, background: "#fff" }}>
                     <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
-                      <BarcodeLabel value={c.ean13} height={55} />
+                      <BarcodeLabel value={c.code} height={55} />
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 700 }}>Box {c.code}</div>
-                    <div style={{ fontSize: 12, marginTop: 2 }}>{line?.name} — {product?.flavour} · {product?.size}</div>
+                    <div style={{ fontSize: 12, marginTop: 2 }}>{c.totalUnits} units · {c.totalSkuCount} SKU(s)</div>
                     <div style={{ fontSize: 11.5, color: SLATE, marginTop: 4, lineHeight: 1.7 }}>
-                      Lot: <b style={{ color: INK }}>{batch?.code}</b> · Qty: <b style={{ color: INK }}>{c.qty}</b>
+                      Batches: <b style={{ color: INK }}>{c.lines.map((l) => l.batchCodeSnapshot).join(", ")}</b>
                       <br />
                       Packed {fmtTime(c.createdAt)} by {c.packedBy || "—"}
                       {warehouse && <><br />Warehouse: {warehouse.name}{warehouse.address ? ` — ${warehouse.address}` : ""}</>}
                     </div>
+                    <div style={{ marginTop: 8 }}><Button onClick={() => { onLabelPrinted(c.id); window.print(); }}>Print Carton Label</Button></div>
                   </div>
                 )}
 
@@ -3575,8 +4000,8 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                     on their phone after scanning the carton's barcode. */}
                 {phoneScanFor === c.id && (() => {
                   const pCategory = phonePicker.category;
-                  const pDestsInCategory = store.destinations.filter((d) => d.category === pCategory);
-                  const pSelectedDest = store.destinations.find((d) => d.id === phonePicker.destinationId);
+                  const pDestsInCategory = orderDestinations.filter((d) => d.category === pCategory && d.status === "Active");
+                  const pSelectedDest = orderDestinations.find((d) => d.id === phonePicker.destinationId && d.status === "Active");
                   return (
                     <div style={{ marginTop: 10, display: "flex", justifyContent: "center" }}>
                       <div style={{ width: 260, border: `2px solid ${NAVY}`, borderRadius: 22, padding: "18px 16px", background: "#fff", boxShadow: "0 8px 24px rgba(14,27,46,0.18)" }}>
@@ -3646,7 +4071,7 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                               disabled={!pSelectedDest}
                             >
                               <option value="">{pSelectedDest ? "Location…" : "Pick destination first"}</option>
-                              {pSelectedDest?.locations.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                              {pSelectedDest?.locations.filter((l) => l.status === "Active").map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
                             </select>
                             {pCategory && pDestsInCategory.length === 0 && (
                               <div style={{ fontSize: 10.5, color: SLATE, marginBottom: 8 }}>No {pCategory} destinations yet — add one in Destinations first.</div>
@@ -3674,7 +4099,7 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                           <>
                             <div style={{ fontSize: 12, color: SLATE, textAlign: "center", marginBottom: 4 }}>Already reserved for</div>
                             <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center", marginBottom: 14 }}>
-                              {reservedDest?.name}{reservedLoc ? <><br /><span style={{ fontSize: 12, fontWeight: 500, color: SLATE }}>{reservedLoc.label}</span></> : ""}
+                              {historicalDestinationName}{historicalLocationLabel ? <><br /><span style={{ fontSize: 12, fontWeight: 500, color: SLATE }}>{historicalLocationLabel}</span></> : ""}
                             </div>
                             <div style={{ display: "flex", gap: 6 }}>
                               <Button kind="ghost" onClick={() => setPhoneStep("ask")} style={{ flex: 1 }}>Back</Button>
@@ -3697,7 +4122,7 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                   );
                 })()}
 
-                {c.status === "Sealed" && (
+                {c.status === "Packed" && (
                   <div style={{ marginTop: 9, border: `1px solid ${LINE}`, borderRadius: 6, padding: 10, background: "#FAFBFC" }}>
                     <div style={{ fontSize: 10.5, fontWeight: 700, color: SLATE, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 8 }}>Reserve for dispatch</div>
                     <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1fr", gap: 6, marginBottom: 8 }}>
@@ -3725,7 +4150,7 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                         disabled={!selectedDest}
                       >
                         <option value="">{selectedDest ? "Location…" : "Pick destination first"}</option>
-                        {selectedDest?.locations.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                        {selectedDest?.locations.filter((l) => l.status === "Active").map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
                       </select>
                     </div>
                     {picker.category && destsInCategory.length === 0 && (
@@ -3749,10 +4174,18 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                 {c.status === "Reserved" && (
                   <div style={{ marginTop: 9 }}>
                     <div style={{ fontSize: 12, color: SLATE, marginBottom: 7 }}>
-                      Picked and reserved for <b style={{ color: INK }}>{reservedDest?.name}</b>{reservedLoc ? <> — <b style={{ color: INK }}>{reservedLoc.label}</b></> : ""} — verify the physical carton matches this label, then dispatch.
+                      Picked and reserved for <b style={{ color: INK }}>{historicalDestinationName}</b>{historicalLocationLabel ? <> — <b style={{ color: INK }}>{historicalLocationLabel}</b></> : ""} — verify the physical carton matches this label, then dispatch.
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1fr", gap: 6, marginBottom: 8 }}>
+                      <input placeholder="Transport provider" value={dispatchDraft.transportProvider || ""} onChange={(e) => updateDispatchDraft("transportProvider", e.target.value)} style={inputStyle} />
+                      <input placeholder="Tracking / LR number" value={dispatchDraft.trackingNumber || ""} onChange={(e) => updateDispatchDraft("trackingNumber", e.target.value)} style={inputStyle} />
+                      <input placeholder="Vehicle number (optional)" value={dispatchDraft.vehicleNumber || ""} onChange={(e) => updateDispatchDraft("vehicleNumber", e.target.value)} style={inputStyle} />
+                      <input placeholder="Driver name (optional)" value={dispatchDraft.driverName || ""} onChange={(e) => updateDispatchDraft("driverName", e.target.value)} style={inputStyle} />
+                      <input placeholder="Driver phone (optional)" value={dispatchDraft.driverPhone || ""} onChange={(e) => updateDispatchDraft("driverPhone", e.target.value)} style={inputStyle} />
+                      <input placeholder="Dispatch notes" value={dispatchDraft.dispatchNotes || ""} onChange={(e) => updateDispatchDraft("dispatchNotes", e.target.value)} style={inputStyle} />
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
-                      <Button kind="primary" onClick={() => onDispatch(c.id)}>✓ Verify & dispatch</Button>
+                      <Button kind="primary" onClick={() => onDispatch(c.id, dispatchDraft)}>✓ Verify & dispatch</Button>
                       <Button kind="ghost" onClick={() => onCancelReserve(c.id)}>Cancel reservation</Button>
                     </div>
                   </div>
@@ -3761,16 +4194,18 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
                 {c.status === "Dispatched" && (
                   <div style={{ marginTop: 9 }}>
                     <div style={{ fontSize: 12, color: SLATE, marginBottom: 6 }}>
-                      Dispatched to <b style={{ color: INK }}>{reservedDest?.name}</b>{reservedLoc ? <> — {reservedLoc.label}</> : ""}
+                      Dispatched to <b style={{ color: INK }}>{historicalDestinationName}</b>{historicalLocationLabel ? <> — {historicalLocationLabel}</> : ""}
                     </div>
-                    <Button kind="ghost" onClick={() => onReturn(c.id)}>↩ Mark returned</Button>
+                    <div style={{ display: "flex", gap: 6 }}><Button kind="primary" onClick={() => onAdvanceStatus(c.id, "In Transit")}>Mark in transit</Button><Button kind="ghost" onClick={() => onReturn(c.id)}>↩ Mark returned</Button></div>
                     <div style={{ fontSize: 11, color: SLATE, marginTop: 6 }}>Use this only if the carton physically comes back unopened to the warehouse.</div>
                   </div>
                 )}
+                {c.status === "In Transit" && <div style={{ marginTop: 9, display: "flex", gap: 6 }}><Button kind="primary" onClick={() => onAdvanceStatus(c.id, "Delivered")}>Mark delivered</Button><Button onClick={() => onReturn(c.id)}>Mark returned</Button></div>}
+                {["Delivered", "Returned", "Cancelled"].includes(c.status) && <div style={{ marginTop: 9, fontSize: 12, color: SLATE }}>Final status: <b>{c.status}</b></div>}
               </div>
             );
           })}
-        </Card>
+        </Card>}
       </div>
 
       {showPackScanner && (
@@ -3793,6 +4228,7 @@ function Orders({ store, onPackCarton, onReserve, onCancelReserve, onDispatch, o
           onClose={() => setShowDispatchScanner(false)}
         />
       )}
+      {viewingCarton && <CartonDetails carton={normalizeCarton(store.cartons.find((c) => c.id === viewingCarton.id) || viewingCarton, store)} store={store} onClose={() => setViewingCarton(null)} ui={{ Modal, Pill, colors: { BLUE, SLATE, LINE } }} />}
     </div>
   );
 }
@@ -4020,9 +4456,9 @@ function WarehouseSummaryCards({ warehouses, isMobile }) {
   ];
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(4, 1fr)", gap: 12, marginBottom: 16 }}>
+    <div className="warehouse-summary-grid" style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(4, 1fr)", gap: 12, marginBottom: 16 }}>
       {cards.map((c) => (
-        <Card key={c.label} style={{ padding: 14 }}>
+        <Card className="warehouse-summary-card" key={c.label} style={{ padding: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6, color: SLATE, marginBottom: 8 }}>
             <Icon name={c.icon} size={14} />
             <span style={{ fontSize: 10.5, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.4 }}>{c.label}</span>
@@ -4072,7 +4508,7 @@ function WarehouseDrawer({ editing, warehouses, onSubmit, onClose, tier }) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [formState, setFormState] = useState({ isValid: false, submitting: false });
 
-  const width = tier === "mobile" ? "100vw" : tier === "tablet" ? "78vw" : 560;
+  const width = tier === "mobile" ? "100%" : tier === "tablet" ? "78vw" : 560;
 
   function requestClose() {
     if (dirty) setConfirmDiscard(true);
@@ -4124,7 +4560,7 @@ function WarehouseDrawer({ editing, warehouses, onSubmit, onClose, tier }) {
         onKeyDown={handleTabKey}
         onClick={(e) => e.stopPropagation()}
         style={{
-          position: "fixed", top: 0, right: 0, bottom: 0, width, maxWidth: "100vw",
+          position: "fixed", top: 0, right: 0, bottom: 0, width, maxWidth: "100%",
           background: "#fff", zIndex: 151, boxShadow: "-8px 0 32px rgba(14,27,46,0.25)",
           display: "flex", flexDirection: "column", outline: "none",
         }}
@@ -4202,15 +4638,14 @@ function WarehouseForm({ editing, warehouses, onSubmit, onDirtyChange, onStateCh
   }, [editing?.id]);
 
   function set(field, value) {
-    setForm((f) => {
-      const next = { ...f, [field]: value };
-      if (onDirtyChange) {
-        const isDirty = Object.keys(next).some((k) => String(next[k] ?? "") !== String(baseline.current[k] ?? ""));
-        onDirtyChange(isDirty);
-      }
-      return next;
-    });
+    setForm((f) => ({ ...f, [field]: value }));
   }
+
+  useEffect(() => {
+    if (!onDirtyChange) return;
+    const isDirty = Object.keys(form).some((k) => String(form[k] ?? "") !== String(baseline.current[k] ?? ""));
+    onDirtyChange(isDirty);
+  }, [form, onDirtyChange]);
 
   // Auto-suggest a warehouse code from name/city, but only while the user
   // hasn't started typing their own — and never overwrite in edit mode.
@@ -4478,7 +4913,7 @@ function WarehouseActionsMenu({ w, onView, onEdit, onToggleStatus, onDelete }) {
    ============================================================ */
 function WarehouseCard({ w, cartonCount, onView, onEdit, onToggleStatus, onDelete }) {
   return (
-    <div style={{ border: `1px solid ${LINE}`, borderRadius: 8, padding: 16, marginBottom: 12, background: "#fff" }}>
+    <div className="warehouse-card" style={{ border: `1px solid ${LINE}`, borderRadius: 8, padding: 16, marginBottom: 12, background: "#fff" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 10 }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -4804,11 +5239,11 @@ function Warehouses({ store, onAddWarehouse, onUpdateWarehouse, onChangeWarehous
   const tableColumns = ["Warehouse", "Type", "Location", "Manager", "Capacity", "Status", "Updated", ""];
 
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
+    <div className="warehouses-page module-page">
+      <div className="module-page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
         <div>
-          <div style={{ fontSize: 24, fontWeight: 800 }}>Warehouses</div>
-          <div style={{ fontSize: 13, color: SLATE, marginTop: 3 }}>Manage warehouse locations, storage capacity, managers, and inventory distribution.</div>
+          <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800 }}>Warehouses</div>
+          <div className="module-page-description" style={{ fontSize: 13, color: SLATE, marginTop: 3 }}>Manage warehouse locations, storage capacity, managers, and inventory distribution.</div>
         </div>
         <Button
           kind="primary"
@@ -4821,7 +5256,7 @@ function Warehouses({ store, onAddWarehouse, onUpdateWarehouse, onChangeWarehous
 
       <WarehouseSummaryCards warehouses={store.warehouses} isMobile={isMobile} />
 
-      <Card style={{ padding: store.warehouses.length === 0 ? 0 : 18 }}>
+      <Card className="warehouse-registry-card" style={{ padding: store.warehouses.length === 0 ? 0 : 18 }}>
         {store.warehouses.length === 0 ? (
           <WarehouseEmptyState variant="empty" onPrimary={openAddDrawer} />
         ) : (
@@ -4932,27 +5367,44 @@ function Warehouses({ store, onAddWarehouse, onUpdateWarehouse, onChangeWarehous
 function Accountability({ store }) {
   const [filter, setFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("all");
+  const [dateFilter, setDateFilter] = useState("");
+  const [actorFilter, setActorFilter] = useState("");
+  const [actionFilter, setActionFilter] = useState("");
+  const [warehouseFilter, setWarehouseFilter] = useState("");
   const tags = ["all", "production", "packing", "dispatch", "inventory", "system"];
   const tagLabels = { all: "All", production: "Production", packing: "Packing", dispatch: "Dispatch", inventory: "Inventory", system: "System" };
+  const actors = [...new Set(store.activity.map((a) => a.user).filter(Boolean))].sort();
+  const actions = [...new Set(store.activity.map((a) => a.action).filter(Boolean))].sort();
 
   const filtered = store.activity.filter((a) => {
     const matchesText = a.action.toLowerCase().includes(filter.toLowerCase()) || a.detail.toLowerCase().includes(filter.toLowerCase()) || a.user.toLowerCase().includes(filter.toLowerCase());
     const matchesTag = tagFilter === "all" || a.tag === tagFilter;
-    return matchesText && matchesTag;
+    const matchesDate = !dateFilter || String(a.time || "").slice(0, 10) === dateFilter;
+    const matchesActor = !actorFilter || a.user === actorFilter;
+    const matchesAction = !actionFilter || a.action === actionFilter;
+    const warehouse = store.warehouses.find((w) => w.id === warehouseFilter);
+    const matchesWarehouse = !warehouseFilter || (warehouse && a.detail.toLowerCase().includes(warehouse.name.toLowerCase()));
+    return matchesText && matchesTag && matchesDate && matchesActor && matchesAction && matchesWarehouse;
   });
 
   return (
-    <div>
-      <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 3 }}>Accountability</div>
+    <div className="accountability-page module-page">
+      <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800, marginBottom: 3 }}>Accountability</div>
       <div style={{ fontSize: 13, color: SLATE, marginBottom: 18 }}>The permanent record — who, what, and when, for every single action.</div>
 
-      <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+      <div className="accountability-module-tabs" style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
         {tags.map((t) => (
           <Button key={t} kind={tagFilter === t ? "primary" : "ghost"} onClick={() => setTagFilter(t)}>{tagLabels[t]}</Button>
         ))}
       </div>
 
-      <Card>
+      <Card className="accountability-card">
+        <div className="accountability-filters">
+          <input aria-label="Filter by date" type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} style={inputStyle} />
+          <select aria-label="Filter by actor" value={actorFilter} onChange={(e) => setActorFilter(e.target.value)} style={inputStyle}><option value="">All actors</option>{actors.map((actor) => <option key={actor}>{actor}</option>)}</select>
+          <select aria-label="Filter by action" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} style={inputStyle}><option value="">All actions</option>{actions.map((action) => <option key={action}>{action}</option>)}</select>
+          <select aria-label="Filter by warehouse" value={warehouseFilter} onChange={(e) => setWarehouseFilter(e.target.value)} style={inputStyle}><option value="">All warehouses</option>{store.warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
+        </div>
         <input placeholder="Search by action, detail, or person…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ ...inputStyle, marginBottom: 16 }} />
         <Table
           cols={["When", "Action", "Details", "By"]}
@@ -4984,15 +5436,27 @@ function Settings({ store, onAddStaff }) {
   const [role, setRole] = useState("Warehouse Staff");
 
   return (
-    <div>
-      <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 16 }}>Settings</div>
-      <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 340px", gap: 20 }}>
-        <Card>
+    <div className="settings-page module-page">
+      <div className="module-page-title" style={{ fontSize: 24, fontWeight: 800, marginBottom: 4 }}>Settings</div>
+      <div className="module-page-description" style={{fontSize:13,color:SLATE,marginBottom:18}}>Configure the current TraceNut prototype experience and manage selectable staff identities.</div>
+      <div className="settings-overview-grid">
+        {[
+          ["General", "TraceNut workspace", "Core workspace preferences use the current prototype defaults."],
+          ["Appearance", "Premium light interface", "The Nutrithy pink and dark-neutral theme is active."],
+          ["Notifications", "Prototype notices", "Operational alerts remain in-app; external delivery is not connected."],
+          ["Barcode and Labels", "EAN-13 workflow", "Existing scan, retail barcode, and carton-label behavior is preserved."],
+          ["Warehouse Preferences", `${store.warehouses.filter((w) => w.status === "ACTIVE").length} active warehouses`, "Warehouse selection remains workflow-specific."],
+          ["Data and Security", "Browser-local prototype", "Data stays in this browser tab within the existing prototype limitation."],
+        ].map(([title,value,helper]) => <Card className="settings-section-card" key={title}><div className="settings-section-kicker">{title}</div><b>{value}</b><p>{helper}</p></Card>)}
+      </div>
+      <div className="settings-users-heading"><div><span>Users and Roles</span><h2>Selectable staff identities</h2></div><p>Role administration remains a prototype placeholder; adding staff uses the existing local behavior.</p></div>
+      <div className="settings-users-grid" style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 340px", gap: 20 }}>
+        <Card className="settings-staff-card">
           <div style={{ fontWeight: 700, marginBottom: 13, fontSize: 14 }}>Staff ({store.staff.length})</div>
           <Table cols={["Name", "Email", "Role"]} rows={store.staff.map((u) => [u.name, u.email, <Pill key={u.id} text={u.role} tone="blue" />])} />
           <div style={{ fontSize: 11, color: SLATE, marginTop: 12 }}>Anyone on this list can be selected as the active user from the "Who's working the ledger right now?" screen.</div>
         </Card>
-        <Card>
+        <Card className="settings-add-staff-card">
           <div style={{ fontWeight: 700, marginBottom: 13, fontSize: 14 }}>Add staff</div>
           <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} /></Field>
           <Field label="Email"><input value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} /></Field>
@@ -5001,7 +5465,7 @@ function Settings({ store, onAddStaff }) {
               <option>Admin</option><option>Warehouse Staff</option><option>Dispatch</option><option>Finance</option>
             </select>
           </Field>
-          <Button kind="primary" disabled={!name || !email} onClick={() => { onAddStaff(name, email, role); setName(""); setEmail(""); }}>Add staff</Button>
+          <Button className="settings-submit" kind="primary" disabled={!name || !email} onClick={() => { onAddStaff(name, email, role); setName(""); setEmail(""); }}>Add staff</Button>
         </Card>
       </div>
     </div>
