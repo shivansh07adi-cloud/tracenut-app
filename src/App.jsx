@@ -35,18 +35,18 @@ import { addFinishedGoods, normalizeFinishedGoods, transitionFinishedGoods } fro
    dark navy chrome, bright blue for primary actions, cool grays
    for surfaces, plain grotesk sans throughout (no serif accent).
    ============================================================ */
-const NAVY = "#17131A";
-const NAVY_LIGHT = "#29222B";
-const NAVY_LINE = "#403442";
-const BLUE = "#DA548F";
-const BLUE_DARK = "#BD3B73";
-const PAPER = "#F8F5F6";
-const INK = "#241E23";
-const SLATE = "#746A72";
-const LINE = "#E9E1E5";
-const GREEN = "#33795A";
-const AMBER = "#A96B25";
-const RED = "#BA3E52";
+const NAVY = "#0F172A";
+const NAVY_LIGHT = "#1E293B";
+const NAVY_LINE = "#E2E8F0";
+const BLUE = "#2563EB";
+const BLUE_DARK = "#1D4ED8";
+const PAPER = "#F8FAFC";
+const INK = "#0F172A";
+const SLATE = "#64748B";
+const LINE = "#E2E8F0";
+const GREEN = "#15803D";
+const AMBER = "#B45309";
+const RED = "#DC2626";
 
 const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');`;
 const SANS = "'Inter', system-ui, sans-serif";
@@ -798,26 +798,33 @@ function SessionPicker({ staff, onSelect }) {
   return (
     <div className="premium-login" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: NAVY, fontFamily: SANS, padding: "24px 20px", boxSizing: "border-box" }}>
       <style>{FONT_IMPORT}</style>
-      <div className="premium-login-card" style={{ width: 400, maxWidth: "100%" }}>
-        <div className="premium-brand-kicker">Nutrithy Wellness</div>
-        <div style={{ fontSize: 26, fontWeight: 800, color: "#fff", marginBottom: 6, textAlign: "center" }}>
-          Trace<span style={{ color: BLUE }}>Nut</span>
+      <div className="premium-login-card" style={{ width: 480, maxWidth: "100%" }}>
+        <div className="session-brand">
+          <div className="session-brand-mark"><Icon name="layers" size={20} /></div>
+          <div><div className="session-brand-name">TraceNut</div><div className="session-brand-subtitle">Operations Management</div></div>
         </div>
-        <div style={{ fontSize: 11.5, color: "#8b98ae", marginBottom: 28, textAlign: "center", letterSpacing: 0.6, textTransform: "uppercase" }}>
-          Who's working the ledger right now?
-        </div>
+        <div className="session-heading"><h1>Welcome back</h1><p>Select your account to continue</p></div>
+        <div className="session-user-list">
         {staff.map((u) => (
           <button
+            className="session-user-card"
             key={u.id}
             onClick={() => onSelect(u)}
-            style={{ width: "100%", textAlign: "left", padding: "14px 18px", borderRadius: 8, marginBottom: 10, background: NAVY_LIGHT, border: `1px solid ${NAVY_LINE}`, color: "#fff", cursor: "pointer", fontFamily: SANS }}
           >
-            <div style={{ fontSize: 14, fontWeight: 700 }}>{u.name}</div>
-            <div style={{ fontSize: 11, color: "#8b98ae", marginTop: 2 }}>{u.role} · {u.email}</div>
+            <span className="session-user-avatar" aria-hidden="true">
+              {u.name.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
+            </span>
+            <span className="session-user-details">
+              <b>{u.name}</b>
+              <span>{u.role}</span>
+              <small>{u.email}</small>
+            </span>
+            <span className="session-user-arrow" aria-hidden="true">→</span>
           </button>
         ))}
-        <div style={{ fontSize: 11, color: "#5c6a80", textAlign: "center", marginTop: 18, lineHeight: 1.6 }}>
-          Every action you take is logged against this name — accountability starts here.
+        </div>
+        <div className="session-helper">
+          Choose your account to access TraceNut
         </div>
       </div>
     </div>
@@ -1731,6 +1738,7 @@ function TraceNutApp() {
       {/* thin utility strip — hidden on mobile to save vertical space */}
       {!isMobile && (
         <div className="premium-utility" style={{ background: "#fff", borderBottom: `1px solid ${LINE}`, padding: "7px 24px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, color: SLATE }}>
+          <div className="portal-topbar-title"><b>TraceNut</b><span>Operations Management</span></div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ width: 7, height: 7, borderRadius: 99, background: AMBER, display: "inline-block" }} />
             Prototype — data lives in this browser tab and resets on refresh
@@ -1744,7 +1752,6 @@ function TraceNutApp() {
         <div className="premium-nav-main" style={{ display: "flex", alignItems: "center" }}>
           <div className="premium-logo-panel" style={{ fontSize: 18, fontWeight: 800, color: "#fff", marginRight: isMobile ? 0 : 24, letterSpacing: 0.2, padding: isMobile ? "8px 0" : 0 }}>
             <span className="premium-official-logo"><img src={nutrithyHorizontalLogo} alt="Nutrithy Wellness" /></span>
-            <span className="premium-product-name">Trace<span style={{ color: BLUE }}>Nut</span></span>
           </div>
           {!isMobile && NAV.map((n) => (
             <div
@@ -1773,6 +1780,10 @@ function TraceNutApp() {
         </div>
 
         <div className="premium-nav-actions" style={{ display: "flex", alignItems: "center", gap: isMobile ? 8 : 10, position: "relative" }}>
+          <button className="portal-notification-button" type="button" aria-label="Notifications">
+            <Icon name="clipboard" size={17} />
+            <span />
+          </button>
           <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
             <Button
               kind="primary"
@@ -1803,7 +1814,8 @@ function TraceNutApp() {
             )}
           </div>
 
-          <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
+          <div className="portal-user-control" style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
+            {!isMobile && <div className="portal-user-copy"><b>{session.name}</b><span>{session.role}</span></div>}
             <div className="premium-user-avatar"
               onClick={() => setShowUserMenu((v) => !v)}
               style={{ width: 34, height: 34, borderRadius: 99, background: BLUE, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12.5, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}
